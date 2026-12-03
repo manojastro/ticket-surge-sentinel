@@ -41,6 +41,7 @@ async def cases(request: Request):
             watch=service.series({"service": scenario.service, "location": scenario.location,
                                   "window_start": now.isoformat()}),
             banner=json.loads(banner.read_text()) if banner.exists() else {},
+            warning=service.data_error,
             leadtime=next(iter(await runtime.lead_time()), None),
         )
         return body

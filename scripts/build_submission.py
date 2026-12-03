@@ -61,6 +61,7 @@ def _document(path: Path, story: list) -> Path:
 
 
 def solution_summary(path: Path, status: str) -> Path:
+    # The replay figures below always come from the rules assessor.
     rows = replay_rows()
     names = {"vpn_outage": "VPN outage", "m365_mail_outage": "Mail outage",
              "monday_morning_normal": "Normal Monday rush",
@@ -93,7 +94,8 @@ def solution_summary(path: Path, status: str) -> Path:
         _p("Sentinel treats ticket and call volume as an early warning signal. Statistics detect an "
            "abnormal surge against a seasonal baseline. The agent gathers alerts, synthetic probe "
            "results, recent changes and vendor health through allow-listed MCP tools, scores the "
-           "evidence, and asks Claude for a hypothesis. A human approves before anything is "
+           "evidence, and asks an assessor for a hypothesis: Claude on Amazon Bedrock when "
+           "enabled, built-in rules in this replay. A human approves before anything is "
            "written. It then opens one parent incident, links duplicates, notifies the resolver "
            "team, sets an IVR banner, watches recovery, asks a human to confirm, closes linked "
            "tickets and drafts a blameless postmortem for a human to accept."),
@@ -140,10 +142,10 @@ def solution_summary(path: Path, status: str) -> Path:
     return _document(path, story)
 
 
-def aws_summary(path: Path, status: str) -> Path:
+def aws_summary(path: Path, status: str, live: bool) -> Path:
     story = [
         _p("Ticket Surge Sentinel: AWS services summary", "Title"),
-        _p("Used by the proof of concept", "Heading2"),
+        _p("Used by the proof of concept" if live else "Integrated, not yet used live", "Heading2"),
         _table([
             ["AWS service", "Role", "Status"],
             ["Amazon Bedrock (Claude Opus 5.5, fallback Claude Opus 4.8)",
@@ -151,8 +153,8 @@ def aws_summary(path: Path, status: str) -> Path:
              "No tools. Output checked against a schema.", status],
             ["AWS IAM (standard credential chain)",
              "Signs Bedrock requests. No keys in the repository. Tool server processes are not "
-             "given AWS credentials.",
-             "Used whenever Bedrock is called"],
+             "passed AWS environment variables.",
+             "Used whenever Bedrock is called" if live else "Needed for Bedrock, not yet exercised"],
         ], [50, 88, 40]),
         _p("Data sent to Bedrock", "Heading2"),
         _p("Surge numbers, evidence summaries, the service catalogue entry and at most 20 ticket "
@@ -271,7 +273,7 @@ def build(out_dir: Path, registrant: str | None, emp_id: str | None,
     built = [
         solution_summary(out / "solution-summary.pdf", status),
         architecture(out / "architecture.pdf", live),
-        aws_summary(out / "aws-services-summary.pdf", status),
+        aws_summary(out / "aws-services-summary.pdf", status, live),
         team_page(out / "team.pdf"),
     ]
     if registrant and emp_id:

@@ -76,8 +76,9 @@ class Nodes:
 
     def _view(self, state) -> dict:
         assessment = state.get("assessment") or {}
-        proposal = state.get("proposal") or {}
+        gate = state.get("pending_gate") or "propose"
         return {
+            "gate": gate,
             "case_id": state["case_id"],
             "service": self._service(state).name,
             "location": state["surge"]["location"],
@@ -85,23 +86,41 @@ class Nodes:
             "confidence": assessment.get("final_confidence", 0.0),
             "hypothesis": assessment.get("hypothesis", ""),
             "evidence": [e["detail"] for e in state.get("evidence", [])],
-            "actions": self.action_list(proposal, state.get("proposed_tier")),
+            "actions": self.action_list(state, gate),
         }
 
-    def action_list(self, proposal: dict, tier: str | None) -> list[str]:
+    def action_list(self, state, gate: str = "propose") -> list[str]:
+        """What approving at this gate will do."""
+        proposal = state.get("proposal")
         if not proposal:
             return []
+        linked = proposal["duplicate_ticket_numbers"]
+        if gate == "resolve":
+            return ["Mark the case resolved",
+                    "Accept the postmortem draft, which can be edited on the approval page"]
+        if gate == "recovery":
+            steps = []
+            if state.get("banner_set"):
+                steps.append(f"Clear the IVR banner on queues: {', '.join(proposal['queues'])}")
+            if linked:
+                steps.append(f"Close {len(linked)} linked tickets")
+            return [*steps, "Add a final work note"]
+        line = f"Link {len(linked)} duplicate tickets (list as at {proposal['listed_at'][11:16]})"
+        later = set(state["surge"]["candidate_ticket_numbers"]) - set(linked)
+        if later:
+            line += f"; {len(later)} later matches are not included"
         steps = [
             f"Create parent incident ({proposal['priority']}) for {proposal['resolver_group']}",
-            f"Link {len(proposal['duplicate_ticket_numbers'])} duplicate tickets",
+            line,
             "Add a work note",
             "Notify the resolver group by email and Teams",
         ]
-        if tier == "major":
+        if state.get("proposed_tier") == "major":
             steps.append(f"Set the IVR banner on queues: {', '.join(proposal['queues'])}")
         return steps
 
-    def _notify(self, state, kind: str, key: str, links: dict[str, str] | None = None) -> None:
+    def _notify(self, state, kind: str, key: str, links: dict[str, str] | None = None,
+                failure: dict | None = None) -> None:
         """Send once per key. Approver messages need no approval; resolver messages do."""
         if any(e.action == "notification" and e.detail["key"] == key
                for e in self.d.audit.read(state["case_id"])):
@@ -124,8 +143,7 @@ class Nodes:
                 raise ToolBlocked(f"{action}: {decision.reason}")
         base = self.d.settings.base_url.rstrip("/")
         urls = {name: f"{base}/approvals/{token}" for name, token in (links or {}).items()}
-        template = "approval_request" if kind == "approval_request" else kind
-        subject, body = render_message(template, self._view(state), urls)
+        subject, body = render_message(kind, {**self._view(state), "failure": failure}, urls)
         self.d.notifier.send_email(email_to, subject, body)
         self.d.notifier.post_teams(channel, {"title": subject, "note": AI_LABEL, "links": urls})
         self._log(state, "notification", {"key": key, "kind": kind, "to": email_to,
@@ -136,14 +154,15 @@ class Nodes:
         return {
             action: sign(LinkPayload(
                 case_id=state["case_id"], gate=gate, action=action, level=level,
-                exp=int(expiry.timestamp()), nonce=uuid.uuid4().hex),
+                opening=state["gate_id"], exp=int(expiry.timestamp()), nonce=uuid.uuid4().hex),
                 self.d.settings.approval_secret)
             for action in ("approve", "reject")
         }
 
     def _open_gate(self, state, gate: str, status: str, extra: dict) -> dict:
         """Create links, notify approvers and mark the gate as waiting."""
-        merged = {**state, **extra}
+        extra = {**extra, "gate_id": uuid.uuid4().hex}  # links from earlier openings die here
+        merged = {**state, **extra, "pending_gate": gate}
         level = merged.get("escalation_level", 0)
         links = self._links(merged, gate, level)
         now = self.d.clock.now().isoformat()
@@ -152,10 +171,17 @@ class Nodes:
         return {**extra, "links": links, "status": status, "pending_gate": gate,
                 "gate_opened_at": now, "reminded_at": now, "reminded": False}
 
+    def report_failure(self, state, step: str, message: str, key: str) -> None:
+        """Tell the approvers what broke and what has already been done."""
+        self._notify(state, "failure", key, failure={
+            "step": step, "error": message, "parent": state.get("parent"),
+            "done": state.get("actions", []),
+            "banner": "set" if state.get("banner_set") else "not set"})
+
     def _fail(self, state, step: str, error: Exception) -> dict:
         message = mask(f"{step} failed: {error}", self.d.policy.sanitise)[:300]
         self._log(state, "execution_failed", {"step": step, "error": message})
-        self._notify(state, "failure", f"failure:{step}")
+        self.report_failure(state, step, message, f"failure:{step}")
         return {"status": "failed", "errors": [*state.get("errors", []), message],
                 "pending_gate": None, "closed_at": self.d.clock.now().isoformat()}
 
@@ -237,6 +263,7 @@ class Nodes:
             ivr_banner_text=service.banner_template.format(location=where) if major else "",
             queues=service.ivr_queues if major else [],
         ).model_dump()
+        proposal["listed_at"] = self.d.clock.now().isoformat()
         extra = {"proposal": proposal, "proposed_tier": tier, "escalation_level": level}
         self._log({**state, **extra}, "proposal", {
             "tier": tier, "level": level, "priority": proposal["priority"],
@@ -265,7 +292,9 @@ class Nodes:
             update["status"] = "executing"
         if gate == "resolve" and event["type"] == "reject":
             update["pending_gate"] = "resolve"  # the draft is sent back; the gate stays open
-            update["links"] = self._links(state, gate, state.get("escalation_level", 0))
+            update["gate_id"] = uuid.uuid4().hex
+            update["links"] = self._links(
+                {**state, **update}, gate, state.get("escalation_level", 0))
         if gate == "resolve" and event.get("postmortem"):
             update["postmortem_draft"] = mask(event["postmortem"], self.d.policy.sanitise)
         return update
@@ -329,8 +358,9 @@ class Nodes:
                 banner_set = True
                 done.append("Set IVR banner")
         except (ToolError, ToolBlocked, OSError) as error:
-            failed = self._fail({**state, "parent": parent}, step, error)
-            return {**failed, "parent": parent, "actions": [*state.get("actions", []), *done]}
+            actions = [*state.get("actions", []), *done]
+            progress = {"parent": parent, "banner_set": banner_set, "actions": actions}
+            return {**self._fail({**state, **progress}, step, error), **progress}
         return {"parent": parent, "banner_set": banner_set, "status": "monitoring",
                 "healthy_streak": 0, "actions": [*state.get("actions", []), *done]}
 
@@ -381,8 +411,9 @@ class Nodes:
                 ctx, key="final_note")
             done.append("Added final work note")
         except (ToolError, ToolBlocked) as error:
-            failed = self._fail(state, step, error)
-            return {**failed, "actions": [*state["actions"], *done]}
+            progress = {"actions": [*state["actions"], *done],
+                        "banner_set": state.get("banner_set") and "Cleared IVR banner" not in done}
+            return {**self._fail({**state, **progress}, step, error), **progress}
         return {"banner_set": False, "actions": [*state["actions"], *done], "status": "executing"}
 
     async def postmortem(self, state: SentinelState) -> dict:

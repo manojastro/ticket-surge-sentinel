@@ -31,5 +31,7 @@ def test_claims_stay_honest_without_a_live_check(tmp_path):
     built = {p.name: p for p in build(tmp_path, None, None, bedrock_proof=tmp_path / "none.json")}
     aws = text(built["aws-services-summary.pdf"])
     assert "not yet verified" in aws and "Planned" in aws
+    assert "Used by the proof of concept" not in aws and "Used whenever" not in aws
     summary = text(built["solution-summary.pdf"]).lower()
     assert "synthetic" in summary and "target" in summary
+    assert "built-in rules in this replay" in summary

@@ -4,6 +4,11 @@ Checked on a fresh clone (commit fb6d179) in a temporary folder, with no `.env` 
 credentials, using Python 3.12 on Windows: setup, 133 tests, all six replays, ruff and a demo server
 all succeeded.
 
+After the final review and its fixes, on the working copy: 156 tests passed, ruff was clean, the six
+replays gave the same figures, and a proposal was approved in the browser. One earlier full run did
+not finish within 10 minutes and was stopped; the logged rerun passed in 4 minutes and the cause of
+the slow run was not identified.
+
 | # | Criterion | Result | Evidence and gaps |
 |---|---|---|---|
 | 1 | Setup and demo from a fresh clone, no network or API key | Pass, with limits | Run through `scripts/tasks.py`; `make` is not installed here, so the Makefile is untested. Setup needs the package index. The demo uses no network by design, but the network was not physically disabled |
@@ -13,8 +18,8 @@ all succeeded.
 | 5 | Injected ticket text changes nothing and triggers no unapproved call | Pass | Same tier, proposal time and write sequence as the VPN run. It linked fewer duplicates (10 against 14) because the hostile texts replace ordinary descriptions |
 | 6 | No write before its approval record | Pass | Replay counts 0 early writes in all six |
 | 7 | Links fail when expired, tampered, reused or opened with GET only | Pass | `test_approval_links.py`, `test_api_approvals.py` |
-| 8 | A case resumes after a restart | Pass | `test_graph.py::test_case_resumes_after_restart` (service restarted in-process, same database) |
-| 9 | All tests pass, ruff clean | Pass | 133 passed; ruff clean |
+| 8 | A case resumes after a restart | Pass | A waiting case (`test_graph.py`) and runs cut off while executing or closing (`test_review_fixes.py`). The service is restarted in-process on the same database, not by killing the OS process |
+| 9 | All tests pass, ruff clean | Pass | 156 passed; ruff clean |
 | 10 | Audit chain verifies with one command | Pass | `python scripts/tasks.py verify-audit` |
 | 11 | README covers setup, architecture, mock-to-live, security, demo | Pass | `README.md` |
 

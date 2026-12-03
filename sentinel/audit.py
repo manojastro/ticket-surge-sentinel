@@ -18,13 +18,18 @@ def _digest(record: dict) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def _lines(path: Path) -> list[str]:
+    """Records are separated by newlines only; str.splitlines also splits on U+2028 and friends."""
+    if not path.exists():
+        return []
+    lines = path.read_text(encoding="utf-8").split("\n")
+    return lines[:-1] if lines[-1] == "" else lines
+
+
 def verify_chain(path: Path) -> tuple[bool, int | None]:
     """Return (True, None), or (False, first bad line number, 1-based)."""
     previous = GENESIS
-    path = Path(path)
-    if not path.exists():
-        return True, None
-    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+    for number, line in enumerate(_lines(Path(path)), start=1):
         try:
             record = json.loads(line)
             if record["prev_hash"] != previous or record["hash"] != _digest(record):
@@ -41,7 +46,7 @@ class AuditLog:
         self.clock = clock
         self._lock = threading.Lock()
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        lines = self.path.read_text(encoding="utf-8").splitlines() if self.path.exists() else []
+        lines = _lines(self.path)
         self._last = json.loads(lines[-1])["hash"] if lines else GENESIS
 
     def append(self, case_id: str, actor: str, action: str, detail: dict[str, Any]) -> AuditEvent:
@@ -56,17 +61,12 @@ class AuditLog:
             }
             record["hash"] = _digest(record)
             with self.path.open("a", encoding="utf-8", newline="\n") as handle:
-                handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+                handle.write(json.dumps(record) + "\n")  # ASCII on disk
             self._last = record["hash"]
         return AuditEvent.model_validate(record)
 
     def read(self, case_id: str | None = None) -> list[AuditEvent]:
-        if not self.path.exists():
-            return []
-        events = [
-            AuditEvent.model_validate_json(line)
-            for line in self.path.read_text(encoding="utf-8").splitlines()
-        ]
+        events = [AuditEvent.model_validate(json.loads(line)) for line in _lines(self.path)]
         return [event for event in events if case_id is None or event.case_id == case_id]
 
 
@@ -75,7 +75,7 @@ def main() -> int:
 
     path = Path(sys.argv[1]) if len(sys.argv) > 1 else load_settings().audit_path
     ok, bad_line = verify_chain(path)
-    count = len(path.read_text(encoding="utf-8").splitlines()) if path.exists() else 0
+    count = len(_lines(path))
     print(f"OK: {count} events, chain intact ({path})" if ok else f"BROKEN at line {bad_line} ({path})")
     return 0 if ok else 1
 

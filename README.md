@@ -99,6 +99,8 @@ dashboard shows which assessor was used.
 | Probe targets fixed server-side | probes server and gateway | `test_mcp_servers.py` |
 | Prompt injection: masking, truncation, delimiters, no tools, schema | `sentinel/assessment/` | `test_sanitize.py`, `test_assessor.py` |
 | Signed, expiring, single-use, level-bound, POST-to-confirm links | `sentinel/notify/approval_links.py` | `test_approval_links.py`, `test_api_approvals.py` |
+| Links die when their gate closes, reopens or the run is reloaded; cross-site posts refused; random signing secret | links, approval routes, settings | `test_review_fixes.py`, `test_api_approvals.py` |
+| Interrupted or failed runs are continued, and a human is told | `sentinel/cases.py` | `test_review_fixes.py` |
 | Idempotent writes, never retried | gateway, servers | `test_graph.py`, `test_mcp_servers.py` |
 | Hash-chained audit log | `sentinel/audit.py` | `test_audit.py` |
 | Ticket text stored and shown masked, escaped | sanitiser, dashboard | `test_api_approvals.py` |
@@ -116,7 +118,8 @@ dashboard shows which assessor was used.
    time, and that 50% and 30% are targets.
 6. Press +30 min twice, then +5 min: recovery gate. Confirm: banner cleared, tickets closed,
    postmortem draft. Confirm resolution.
-7. Load `prompt_injection_ticket`, press +5 min: same tier and proposal, nothing written.
+7. Load `prompt_injection_ticket`, press +5 min: same tier and proposed steps, nothing written.
+   It lists fewer duplicates because the hostile texts replace some ordinary descriptions.
 8. Show the audit trail, then run `python scripts/tasks.py verify-audit`.
 
 If a step stalls, restart with `python scripts/tasks.py run`; cases resume from the checkpoint.
@@ -132,4 +135,7 @@ If a step stalls, restart with `python scripts/tasks.py run`; cases resume from 
 - Per-server credentials (least privilege in live mode) are not built because live mode is not built.
 - Detection is per service and location; a surge spread thinly over many sites can be missed.
 - Evidence is frozen once a proposal is approved.
+- The duplicate list is fixed when the proposal is made. Later matches are counted on screen but are
+  not linked or closed.
+- Name masking only recognises the "Name Surname" pattern; single or lowercase names pass through.
 - Loading a scenario starts a new run; the previous audit log, database and outbox are renamed and kept.

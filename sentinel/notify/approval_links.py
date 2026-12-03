@@ -15,7 +15,7 @@ from pydantic import BaseModel
 class LinkError(Exception):
     def __init__(self, reason: str):
         super().__init__(reason)
-        self.reason = reason  # expired | tampered | wrong_level | used
+        self.reason = reason  # expired | tampered | wrong_level | superseded | used
 
 
 class LinkPayload(BaseModel):
@@ -23,6 +23,7 @@ class LinkPayload(BaseModel):
     gate: Literal["propose", "recovery", "resolve"]
     action: Literal["approve", "reject"]
     level: int
+    opening: str = ""  # which opening of the gate; unique across runs
     exp: int
     nonce: str
 
@@ -41,13 +42,15 @@ def sign(payload: LinkPayload, secret: str) -> str:
 
 
 def verify(token: str, secret: str, now: datetime, current_level: int,
-           store: "NonceStore | None" = None) -> LinkPayload:
+           store: "NonceStore | None" = None, opening: str | None = None) -> LinkPayload:
     """Check a token without consuming it."""
     payload = read(token, secret)
     if now.timestamp() > payload.exp:
         raise LinkError("expired")
     if payload.level != current_level:
         raise LinkError("wrong_level")
+    if opening is not None and payload.opening != opening:
+        raise LinkError("superseded")
     if store is not None and store.is_used(payload.nonce):
         raise LinkError("used")
     return payload

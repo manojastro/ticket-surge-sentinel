@@ -157,14 +157,17 @@ function gatePanel(c) {
   const button = (action, label) => c.approval_links[action] ? el("button", {class: action, text: label,
     onclick: () => act(() => post(c.approval_links[action],
       {approver_id: approver.value, postmortem: draft && action === "approve" ? draft.value : undefined}))}) : null;
+  const labels = {propose: ["Approve", "Reject"], recovery: ["Confirm recovery", "Not recovered"],
+                  resolve: ["Confirm resolution", "Send back"]}[c.pending_gate];
   return el("div", {class: "card gate"},
     el("strong", {text: `Human approval required: ${names[c.pending_gate]}`}),
     el("div", {class: "controls"}, el("span", {text: "Approver"}), approver,
-      button("approve", "Approve"), button("reject", c.pending_gate === "recovery" ? "Not recovered" : "Reject")),
+      button("approve", labels[0]), button("reject", labels[1])),
     draft);
 }
 
 function detail(c) {
+  if (!c.assessment) return [card("Case", el("div", {text: "Investigating."}))];
   const a = c.assessment, s = c.surge;
   const summary = card("Case", el("div", {}, badge(c.status), " ", el("b", {text: `${c.service_name}, ${s.location}`})),
     el("div", {class: "big", text: `${c.tier.toUpperCase()} · ${Math.round(a.final_confidence * 100)}% confidence`}),
@@ -179,7 +182,8 @@ function detail(c) {
     el("li", {class: s.corroborated ? "yes" : "no", text: "Tickets and IVR surged together"}),
     ...c.evidence.map(e => el("li", {class: e.supports_outage ? "yes" : "no",
       text: `${e.source.replaceAll("_", " ")}: ${e.detail}` + (e.weight ? ` (+${e.weight})` : "")}))));
-  const actions = card("Proposed actions", el("ul", {}, ...c.action_plan.map(t => el("li", {text: t}))));
+  const actions = card(c.pending_gate ? "What approving will do" : "Proposed actions",
+    el("ul", {}, ...c.action_plan.map(t => el("li", {text: t}))));
   const done = card("Actions taken", c.actions.length
     ? el("ul", {}, ...c.actions.map(t => el("li", {class: "yes", text: t})))
     : el("div", {text: "Nothing has been written. Writes need approval."}));
@@ -204,6 +208,7 @@ async function refresh() {
   const pick = $("scenario");
   if (!pick.options.length) pick.append(...data.scenarios.map(n => el("option", {text: n})));
   $("mode").textContent = `Mock data · assessor: ${data.llm}`;
+  if (data.warning) $("error").textContent = data.warning;
   $("clock").textContent = data.now ? `Demo clock ${data.now.slice(0, 10)} ${time(data.now)} IST` : "No scenario loaded";
   $("banner").textContent = Object.values(data.banner)[0] || "Off";
   if (!data.cases.some(c => c.case_id === selected)) selected = data.cases.at(-1)?.case_id ?? null;

@@ -2,19 +2,19 @@
 
 from html import escape
 from pathlib import Path
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlparse
 
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
 from sentinel.cases import DecisionRefused
 from sentinel.notify.approval_links import LinkError, read, verify
-from sentinel.notify.notifier import AI_LABEL
+from sentinel.notify.notifier import AI_LABEL, GATE_BUTTONS
 
 router = APIRouter()
 TEMPLATE = Path(__file__).parent / "templates" / "approve.html"
-STATUS = {"tampered": 400, "expired": 410, "wrong_level": 409, "used": 409, "not_pending": 409,
-          "forbidden": 403}
+STATUS = {"tampered": 400, "expired": 410, "wrong_level": 409, "superseded": 409, "used": 409,
+          "not_pending": 409, "forbidden": 403}
 
 
 def _page(title: str, body: str, status: int = 200) -> HTMLResponse:
@@ -41,7 +41,7 @@ async def confirm(token: str, request: Request):
             payload = read(token, runtime.settings.approval_secret)
             case = await service.get(payload.case_id)
             verify(token, runtime.settings.approval_secret, service.clock.now(),
-                   case["escalation_level"], service.nonces)
+                   case["escalation_level"], service.nonces, case.get("gate_id", ""))
         except LinkError as error:
             return _refused(request, error.reason, f"This link is {error.reason.replace('_', ' ')}.")
         except (KeyError, AttributeError):
@@ -60,7 +60,7 @@ def _confirmation(service, case: dict, gate: str) -> str:
         draft = ("<label>Postmortem draft (edit if needed)<textarea name='postmortem' rows='14'>"
                  f"{escape(case['postmortem_draft'])}</textarea></label>")
     forms = ""
-    for action, label in (("approve", "Approve"), ("reject", "Reject")):
+    for action, label in GATE_BUTTONS[gate].items():
         if action in case.get("links", {}):
             forms += (
                 f"<form method='post' action='/approvals/{escape(case['links'][action])}'>"
@@ -76,7 +76,7 @@ def _confirmation(service, case: dict, gate: str) -> str:
         f"(assessed by {escape(assessment['assessment_source'])}).</p>",
         f"<p>{escape(assessment['hypothesis'])}</p>",
         "<h2>Evidence</h2>", _list(e["detail"] for e in case["evidence"]),
-        "<h2>Proposed actions</h2>", _list(case["action_plan"]),
+        "<h2>What approving will do</h2>", _list(case["action_plan"]),
         "<h2>Sample ticket titles (untrusted user text, masked)</h2>",
         _list(dict.fromkeys(case["titles"])),
         forms,
@@ -85,6 +85,9 @@ def _confirmation(service, case: dict, gate: str) -> str:
 
 @router.post("/approvals/{token}")
 async def apply(token: str, request: Request):
+    origin = request.headers.get("origin")
+    if origin is not None and urlparse(origin).netloc != request.headers.get("host"):
+        return _refused(request, "forbidden", "Cross-site request refused.")
     raw = await request.body()
     if request.headers.get("content-type", "").startswith("application/json"):
         data = await request.json()

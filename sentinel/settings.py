@@ -1,6 +1,7 @@
 """Environment settings. Only mock data sources are built; Bedrock is an opt-in assessor."""
 
 import os
+import secrets
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -40,6 +41,14 @@ def _read_dotenv(path: Path) -> dict[str, str]:
     return values
 
 
+def _local_secret(path: Path) -> str:
+    """A random signing secret for this installation, kept beside the database (gitignored)."""
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(secrets.token_urlsafe(32), encoding="ascii")
+    return path.read_text(encoding="ascii").strip()
+
+
 def load_settings(env: Mapping[str, str] | None = None) -> Settings:
     if env is None:
         env = {**_read_dotenv(ROOT / ".env"), **os.environ}
@@ -60,16 +69,20 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         raise PolicyError("SENTINEL_LLM must be 'rules' or 'bedrock'.")
     if llm == "bedrock" and not region:
         raise PolicyError("SENTINEL_LLM=bedrock needs AWS_REGION.")
+    db_path = path("DB_PATH", "data/sentinel.db")
+    secret = env.get("APPROVAL_SECRET") or ""
+    if secret in ("", "change-me"):  # never sign with a published default
+        secret = _local_secret(db_path.parent / "approval.secret")
     return Settings(
         mode=mode,
         llm=llm,
         base_url=get("BASE_URL", "http://localhost:8000"),
-        approval_secret=get("APPROVAL_SECRET", "change-me"),
+        approval_secret=secret,
         anthropic_model=get("ANTHROPIC_MODEL", DEFAULT_MODEL),
         aws_region=region,
         aws_profile=env.get("AWS_PROFILE") or None,
         data_dir=path("DATA_DIR", "data/mock/runtime"),
-        db_path=path("DB_PATH", "data/sentinel.db"),
+        db_path=db_path,
         audit_path=path("AUDIT_PATH", "data/audit.jsonl"),
         outbox_dir=path("OUTBOX_DIR", "outbox"),
     )

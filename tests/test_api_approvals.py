@@ -82,6 +82,25 @@ def test_unlisted_approver_is_forbidden(client):
     assert decide(client, case["approval_links"]["approve"]).status_code == 200
 
 
+def test_link_from_a_previous_run_is_refused(client):
+    old = start(client)["approval_links"]["approve"]
+    case = start(client)
+    refused = decide(client, old)
+    assert (refused.status_code, refused.json()["reason"]) == (409, "superseded")
+    assert client.get(f"/cases/{case['case_id']}").json()["approvals"] == []
+
+
+@pytest.mark.parametrize("origin", ["http://evil.example.com", "null"])
+def test_cross_site_post_is_refused(client, origin):
+    case = start(client)
+    url = case["approval_links"]["approve"]
+    forged = client.post(url, data={"approver_id": "im-01"}, headers={"origin": origin})
+    assert forged.status_code == 403
+    assert client.get(f"/cases/{case['case_id']}").json()["approvals"] == []
+    own = client.post(url, data={"approver_id": "im-01"}, headers={"origin": "http://testserver"})
+    assert own.status_code == 200
+
+
 def test_dev_routes_can_be_disabled(settings, base_data):
     app = create_app(replace(settings, mode="live"), transport_factory=McpMemoryTransport,
                      base_dir=base_data)

@@ -10,6 +10,7 @@ from datetime import datetime, timedelta
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.types import Command
 
+from sentinel.assessment.sanitize import mask
 from sentinel.audit import AuditLog
 from sentinel.clock import IST, MockClock
 from sentinel.detector.baseline import Series, bucket_index
@@ -20,6 +21,7 @@ from sentinel.graph.nodes import Deps, Nodes
 from sentinel.models import CallEvent, SurgeSignal, TicketEvent
 from sentinel.notify.approval_links import LinkError, NonceStore, read, verify
 from sentinel.notify.mock_outbox import MockOutbox
+from sentinel.notify.notifier import AI_LABEL
 from sentinel.policy import PolicyEngine, load_policy, load_services
 from sentinel.settings import ROOT, Settings
 
@@ -43,6 +45,7 @@ class CaseService:
         self._tickets: dict[str, TicketEvent] = {}
         self._volume: dict[tuple, int] = {}
         self._fetched_to: datetime | None = None
+        self.data_error: str | None = None
         self._lock = asyncio.Lock()
         self._saver_context = None
         self.graph = None
@@ -62,7 +65,9 @@ class CaseService:
         service._saver_context = AsyncSqliteSaver.from_conn_string(str(settings.db_path))
         saver = await service._saver_context.__aenter__()
         service.graph = build_graph(service.nodes, saver)
-        await service._refresh()
+        await service._try_refresh()
+        for case_id in service._case_ids():
+            await service._recover_safely(case_id)  # finish runs cut short by a restart
         return service
 
     async def close(self) -> None:
@@ -94,6 +99,37 @@ class CaseService:
             self._volume[key] = row["count"]
         self._fetched_to = floor
 
+    async def _try_refresh(self) -> bool:
+        """Refresh, telling a human once if detection data cannot be read."""
+        try:
+            await self._refresh()
+        except Exception as error:
+            if self.data_error is None:
+                self.data_error = self._safe(f"Detection data unavailable: {error}")
+                self.audit.append("SYSTEM", "sentinel", "detection_failed",
+                                  {"error": self.data_error})
+                self._notify_outage()
+            return False
+        if self.data_error is not None:
+            self.audit.append("SYSTEM", "sentinel", "detection_restored", {})
+            self.data_error = None
+        return True
+
+    def _safe(self, text: str) -> str:
+        return mask(text, self.policy.sanitise)[:300]
+
+    def _notify_outage(self) -> None:
+        if not self.gateway.engine.can("notify.failure", "major", "sentinel", False).allowed:
+            return
+        to = ", ".join(f"{g}@example.com" for g in self.policy.approval.approvers["major"])
+        subject = "[Sentinel] Detection data unavailable, human attention needed"
+        try:
+            self.notifier.send_email(to, subject, f"<p><strong>{AI_LABEL}</strong></p>"
+                                     "<p>Surge detection and recovery checks are paused.</p>")
+        except OSError as error:
+            self.audit.append("SYSTEM", "sentinel", "notification_failed",
+                              {"error": self._safe(str(error))})
+
     def _events(self) -> tuple[list[TicketEvent], list[CallEvent]]:
         calls = []
         for (start, intent, queue, location), count in self._volume.items():
@@ -122,27 +158,60 @@ class CaseService:
     async def tick(self) -> list[str]:
         """Run detection and time-based case handling. Returns newly opened case IDs."""
         async with self._lock:
-            await self._refresh()
-            tickets, calls = self._events()
+            fresh = await self._try_refresh()
             now = self.clock.now()
-            signals = detect(tickets, calls, now, self.policy, self.services)
-            states = {case_id: await self.state(case_id) for case_id in self._case_ids()}
-            for state in states.values():
-                await self._handle(state, signals)
-            return await self._open_new(signals, states, now)
+            signals = detect(*self._events(), now, self.policy, self.services) if fresh else []
+            states = {}
+            for case_id in self._case_ids():
+                try:  # one broken case must not stop the others
+                    await self._recover(case_id)
+                    if state := await self.state(case_id):
+                        states[case_id] = state
+                        await self._handle(state, signals, fresh)
+                except Exception as error:
+                    self._stuck(case_id, await self.state(case_id), error)
+            return await self._open_new(signals, states, now) if fresh else []
 
-    async def _handle(self, state: dict, signals: list[SurgeSignal]) -> None:
+    async def _recover(self, case_id: str) -> None:
+        """Continue a run that stopped between nodes (crash, cancellation or error)."""
+        snapshot = await self.graph.aget_state(self._config(case_id))
+        if snapshot.next and not any(task.interrupts for task in snapshot.tasks):
+            self.audit.append(case_id, "sentinel", "run_resumed", {"at": list(snapshot.next)})
+            await self.graph.ainvoke(None, self._config(case_id))
+
+    async def _recover_safely(self, case_id: str) -> None:
+        try:
+            await self._recover(case_id)
+        except Exception as error:
+            self._stuck(case_id, await self.state(case_id), error)
+
+    def _stuck(self, case_id: str, state: dict, error: Exception) -> None:
+        """Record the error and tell a human once. The next tick tries to continue the run."""
+        message = self._safe(f"{type(error).__name__}: {error}")
+        self.audit.append(case_id, "sentinel", "case_error", {"error": message})
+        if not state.get("surge"):
+            return
+        try:
+            self.nodes.report_failure(state, "workflow", message, "failure:stuck")
+        except Exception as notify_error:
+            self.audit.append(case_id, "sentinel", "notification_failed",
+                              {"error": self._safe(str(notify_error))})
+
+    async def _handle(self, state: dict, signals: list[SurgeSignal], fresh: bool) -> None:
         case_id, status = state["case_id"], state.get("status")
         approval = self.policy.approval
         if status == "monitoring":
-            await self._resume(case_id, {"type": "check"})
+            if fresh:  # never judge recovery on stale data
+                await self._resume(case_id, {"type": "check"})
             return
         gate = state.get("pending_gate")
         if status in CLOSED or not gate:
             return
         now = self.clock.now()
         if gate == "propose":
-            await self._resume(case_id, {"type": "reevaluate", "surge": self._updated(state, signals)})
+            if fresh:
+                await self._resume(
+                    case_id, {"type": "reevaluate", "surge": self._updated(state, signals)})
             state = await self.state(case_id)
             if state.get("pending_gate") != "propose":
                 return
@@ -194,12 +263,15 @@ class CaseService:
                 self.audit.append(case_id, "sentinel", "detection", signal.model_dump(
                     mode="json", exclude={"candidate_ticket_numbers"}))
                 opened.append(case_id)
-            await self.graph.ainvoke({
-                "case_id": case_id, "surge": signal.model_dump(mode="json"), "approvals": [],
-                "actions": [], "errors": [], "escalation_level": 0, "proposed_tier": None,
-                "assessment": previous.get("assessment") if previous else None,
-                "status": "observed",
-            }, self._config(case_id))
+            try:
+                await self.graph.ainvoke({
+                    "case_id": case_id, "surge": signal.model_dump(mode="json"), "approvals": [],
+                    "actions": [], "errors": [], "escalation_level": 0, "proposed_tier": None,
+                    "assessment": previous.get("assessment") if previous else None,
+                    "status": "observed",
+                }, self._config(case_id))
+            except Exception as error:
+                self._stuck(case_id, await self.state(case_id), error)
             busy.append(signal)
         return opened
 
@@ -208,6 +280,7 @@ class CaseService:
     async def decide(self, case_id: str, gate: str, decision: str, approver_id: str, level: int,
                      comment: str | None = None, postmortem: str | None = None) -> None:
         async with self._lock:
+            await self._recover_safely(case_id)
             state = await self._checked(case_id, gate, approver_id, level)
             await self._apply(state, decision, approver_id, comment, postmortem)
 
@@ -215,17 +288,25 @@ class CaseService:
                               postmortem: str | None = None) -> str:
         async with self._lock:
             payload = read(token, self.settings.approval_secret)
+            await self._recover_safely(payload.case_id)
             state = await self.state(payload.case_id)
             if not state:
                 raise DecisionRefused("unknown case")
             verify(token, self.settings.approval_secret, self.clock.now(),
-                   state.get("escalation_level", 0), self.nonces)
+                   state.get("escalation_level", 0), self.nonces, state.get("gate_id", ""))
             state = await self._checked(payload.case_id, payload.gate, approver_id, payload.level)
-            if not self.nonces.consume(payload.nonce):
-                raise LinkError("used")
+            before = len(state.get("approvals", []))
             decision = "approved" if payload.action == "approve" else "rejected"
-            await self._apply(state, decision, approver_id, comment, postmortem)
+            try:
+                await self._apply(state, decision, approver_id, comment, postmortem)
+            finally:  # a link is spent only once its decision is on record
+                if await self._recorded(payload.case_id, before):
+                    if not self.nonces.consume(payload.nonce):
+                        raise LinkError("used")
             return payload.case_id
+
+    async def _recorded(self, case_id: str, before: int) -> bool:
+        return len((await self.state(case_id)).get("approvals", [])) > before
 
     async def _checked(self, case_id: str, gate: str, approver_id: str, level: int) -> dict:
         state = await self.state(case_id)
@@ -242,12 +323,19 @@ class CaseService:
     async def _apply(self, state, decision, approver_id, comment, postmortem) -> None:
         if decision not in ("approved", "rejected"):
             raise DecisionRefused("decision must be approved or rejected")
-        if state["pending_gate"] != "propose":
-            await self._refresh()
-        await self._resume(state["case_id"], {
-            "type": "approve" if decision == "approved" else "reject",
-            "approver": approver_id, "comment": comment, "postmortem": postmortem,
-        })
+        case_id, before = state["case_id"], len(state.get("approvals", []))
+        failure = None
+        try:
+            await self._resume(case_id, {
+                "type": "approve" if decision == "approved" else "reject",
+                "approver": approver_id, "comment": comment, "postmortem": postmortem,
+            })
+        except Exception as error:
+            failure = error
+        if not await self._recorded(case_id, before):
+            raise DecisionRefused("The decision was not recorded. Please try again.") from failure
+        if failure:  # recorded, but a later step broke: the next tick continues the run
+            self._stuck(case_id, await self.state(case_id), failure)
 
     # ---- reading
 
@@ -274,7 +362,7 @@ class CaseService:
         state.pop("event", None)
         state["healthy_streak"] = state.get("healthy_streak", 0)
         state["tier"] = state.get("proposed_tier") or state.get("tier", "observe")
-        state["action_plan"] = self.nodes.action_list(state.get("proposal"), state.get("proposed_tier"))
+        state["action_plan"] = self.nodes.action_list(state, state.get("pending_gate") or "propose")
         state["audit"] = [e.model_dump(mode="json") for e in self.audit.read(case_id)]
         return state
 
@@ -282,6 +370,8 @@ class CaseService:
         summaries = []
         for case_id in self._case_ids():
             state = await self.state(case_id)
+            if not state.get("surge"):
+                continue  # opened but never run
             assessment = state.get("assessment") or {}
             summaries.append({
                 "case_id": case_id,

@@ -35,6 +35,9 @@ through MCP servers. Claude explains what is likely happening. Nothing is writte
 approves. Then it opens one parent incident, links duplicates, notifies the resolver team, sets an
 IVR banner, watches recovery and drafts the postmortem."
 
+Rules version: replace "Claude explains what is likely happening" with "An assessor explains what is
+likely happening: Claude on Amazon Bedrock when enabled, built-in rules in this recording."
+
 ## 3. Architecture (1:50 to 2:45)
 
 Show: `architecture.pdf`. Point at each box.
@@ -58,8 +61,8 @@ Rules version: "The Bedrock assessor is integrated; this recording uses the buil
 | Approve (im-01) | Actions taken, IVR banner | "Only now does anything get written: parent incident, duplicates linked, resolver team told, IVR banner on." |
 | +30 min, +30 min | Recovery checks | "It keeps checking the probe and the volume." |
 | +5 min | Recovery gate | "Two healthy checks. It asks a person before closing anything." |
-| Approve | Postmortem draft | "Banner cleared, linked tickets closed, and a blameless draft." |
-| Approve | Resolved | "A person accepts the postmortem." |
+| Confirm recovery | Postmortem draft | "Banner cleared, linked tickets closed, and a blameless draft." |
+| Confirm resolution | Resolved | "A person accepts the postmortem." |
 
 If a step stalls: wait ten seconds, then reload the page. If the server stopped, run
 `python scripts/tasks.py run`; the case resumes from its checkpoint. Stop and restart the recording
@@ -74,7 +77,7 @@ the scripted declaration, and the mail outage 20 minutes before. We wrote those 
 shows the mechanism, not a production saving, and it excludes human review time. Of three non-outage
 scenarios, none was raised to major; two raised an assisted proposal for a person to review, and the
 normal Monday rush raised nothing. Hostile text inside tickets did not change the tier or the
-actions, and no write happened before approval. Fifty percent faster detection and thirty percent
+sequence of actions, and no write happened before approval. Fifty percent faster detection and thirty percent
 fewer duplicates are targets we still have to validate."
 
 ## 6. Roadmap (6:05 to 6:30)

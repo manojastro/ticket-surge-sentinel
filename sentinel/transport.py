@@ -39,8 +39,11 @@ class _Connection:
     async def client(self):
         return await asyncio.shield(self._ready)
 
-    async def close(self) -> None:
+    def discard(self) -> None:
         self._stop.set()
+
+    async def close(self) -> None:
+        self.discard()
         await asyncio.gather(self._task, return_exceptions=True)
 
 
@@ -48,21 +51,32 @@ class McpTransport:
     def __init__(self, targets: dict):
         self.targets = targets
         self._connections: dict[str, _Connection] = {}
+        self._retired: list[_Connection] = []
 
     async def call(self, server: str, tool: str, args: dict) -> dict:
         connection = self._connections.get(server)
         if connection is None or not connection.alive:
             connection = self._connections[server] = _Connection(self.targets[server])
-        client = await connection.client()
-        result = await client.call_tool(tool, args)
+        try:
+            client = await connection.client()
+            result = await client.call_tool(tool, args)
+        except BaseException as error:  # dead or hung server: start a new one next time
+            if self._connections.get(server) is connection:
+                del self._connections[server]
+            connection.discard()
+            self._retired.append(connection)
+            if isinstance(error, Exception):
+                raise ToolError(f"MCP call failed: {error}") from error
+            raise
         if result.is_error:
             raise ToolError(" ".join(getattr(block, "text", "") for block in result.content))
         return result.structured_content
 
     async def close(self) -> None:
-        for connection in self._connections.values():
+        for connection in [*self._connections.values(), *self._retired]:
             await connection.close()
         self._connections.clear()
+        self._retired.clear()
 
 
 def McpStdioTransport(data_dir: Path) -> McpTransport:

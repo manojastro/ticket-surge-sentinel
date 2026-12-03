@@ -19,6 +19,7 @@ class SentinelState(TypedDict, total=False):
     banner_set: bool
     status: str
     pending_gate: str | None
+    gate_id: str  # new each time a gate opens; links carry it
     gate_opened_at: str | None
     reminded_at: str | None
     reminded: bool
