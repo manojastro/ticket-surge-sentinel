@@ -1,0 +1,75 @@
+"""Environment settings. Only mock data sources are built; Bedrock is an opt-in assessor."""
+
+import os
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_MODEL = "anthropic.claude-opus-5-5"
+
+
+class PolicyError(ValueError):
+    """Configuration or policy is invalid; the app must not start."""
+
+
+@dataclass(frozen=True)
+class Settings:
+    mode: str
+    llm: str
+    base_url: str
+    approval_secret: str
+    anthropic_model: str
+    aws_region: str | None
+    aws_profile: str | None
+    data_dir: Path
+    db_path: Path
+    audit_path: Path
+    outbox_dir: Path
+
+
+def _read_dotenv(path: Path) -> dict[str, str]:
+    if not path.exists():
+        return {}
+    values = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.split(" #")[0].strip()
+        if line and not line.startswith("#") and "=" in line:
+            key, value = line.split("=", 1)
+            values[key.strip()] = value.strip()
+    return values
+
+
+def load_settings(env: Mapping[str, str] | None = None) -> Settings:
+    if env is None:
+        env = {**_read_dotenv(ROOT / ".env"), **os.environ}
+
+    def get(key: str, default: str) -> str:
+        return env.get(key) or default
+
+    def path(key: str, default: str) -> Path:
+        value = Path(get(key, default))
+        return value if value.is_absolute() else ROOT / value
+
+    mode = get("SENTINEL_MODE", "mock")
+    llm = get("SENTINEL_LLM", "rules")
+    region = env.get("AWS_REGION") or None
+    if mode != "mock":
+        raise PolicyError("Only SENTINEL_MODE=mock is built; live adapters are not implemented.")
+    if llm not in ("rules", "bedrock"):
+        raise PolicyError("SENTINEL_LLM must be 'rules' or 'bedrock'.")
+    if llm == "bedrock" and not region:
+        raise PolicyError("SENTINEL_LLM=bedrock needs AWS_REGION.")
+    return Settings(
+        mode=mode,
+        llm=llm,
+        base_url=get("BASE_URL", "http://localhost:8000"),
+        approval_secret=get("APPROVAL_SECRET", "change-me"),
+        anthropic_model=get("ANTHROPIC_MODEL", DEFAULT_MODEL),
+        aws_region=region,
+        aws_profile=env.get("AWS_PROFILE") or None,
+        data_dir=path("DATA_DIR", "data/mock"),
+        db_path=path("DB_PATH", "data/sentinel.db"),
+        audit_path=path("AUDIT_PATH", "data/audit.jsonl"),
+        outbox_dir=path("OUTBOX_DIR", "outbox"),
+    )

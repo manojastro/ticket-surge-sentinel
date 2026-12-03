@@ -1,0 +1,73 @@
+services:
+  - key: vpn
+    name: Remote Access VPN
+    resolver_group: network-security
+    email: netsec@example.com
+    teams_channel: "#netsec-incidents"
+    probe_targets: [vpn-gateway]
+    ivr_intents: [vpn_issue]
+    ivr_queues: [remote-access]
+    banner_template: "We are aware of VPN connection problems in {location}. No need to log a new ticket."
+  - key: m365_mail
+    name: Microsoft 365 Mail
+    resolver_group: messaging
+    email: messaging@example.com
+    teams_channel: "#messaging-incidents"
+    probe_targets: [mail-flow]
+    ivr_intents: [mail_issue]
+    ivr_queues: [collaboration]
+    banner_template: "We are aware of email problems in {location}. No need to log a new ticket."
+  - key: password_reset
+    name: Password and Sign-in
+    resolver_group: identity
+    email: identity@example.com
+    teams_channel: "#identity-incidents"
+    probe_targets: [sign-in]
+    ivr_intents: [password_reset]
+    ivr_queues: [identity]
+    banner_template: "We are aware of sign-in problems in {location}."
+  - key: network
+    name: Office Network
+    resolver_group: network-ops
+    email: netops@example.com
+    teams_channel: "#netops-incidents"
+    probe_targets: [core-network]
+    ivr_intents: [network_issue]
+    ivr_queues: [network]
+    banner_template: "We are aware of network problems in {location}."
+  - key: teams_voice
+    name: Teams Calling
+    resolver_group: collaboration
+    email: collab@example.com
+    teams_channel: "#collab-incidents"
+    probe_targets: [teams-calling]
+    ivr_intents: [voice_issue]
+    ivr_queues: [collaboration]
+    banner_template: "We are aware of calling problems in {location}."
+  - key: sap
+    name: SAP
+    resolver_group: sap-basis
+    email: sapbasis@example.com
+    teams_channel: "#sap-incidents"
+    probe_targets: [sap-logon]
+    ivr_intents: [sap_issue]
+    ivr_queues: [business-apps]
+    banner_template: "We are aware of SAP problems in {location}."
+  - key: wifi
+    name: Office Wi-Fi
+    resolver_group: network-ops
+    email: netops@example.com
+    teams_channel: "#netops-incidents"
+    probe_targets: [wifi-auth]
+    ivr_intents: [wifi_issue]
+    ivr_queues: [network]
+    banner_template: "We are aware of Wi-Fi problems in {location}."
+  - key: printing
+    name: Printing
+    resolver_group: end-user-computing
+    email: euc@example.com
+    teams_channel: "#euc-incidents"
+    probe_targets: [print-server]
+    ivr_intents: [print_issue]
+    ivr_queues: [end-user]
+    banner_template: "We are aware of printing problems in {location}."

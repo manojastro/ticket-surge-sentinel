@@ -1,0 +1,94 @@
+detector:
+  bucket_minutes: 5
+  baseline_weeks: 4
+  min_history_weeks: 2
+  z_threshold: 3.0
+  z_critical: 5.0
+  consecutive_buckets: 2
+  min_count: 8
+  sigma_floor: 1.0
+  duplicate_similarity: 0.6
+  cooldown_minutes: 60
+  cold_start_min_count: 15
+  regrowth_multiple: 2.0
+evidence_weights:
+  surge_strength_max: 25
+  corroborated: 15
+  active_alert: 20
+  failed_probe: 20
+  recent_change: 10
+  vendor_health: 10
+tiers:
+  observe: { min_score: 0, max_score: 39 }
+  assisted: { min_score: 40, max_score: 69 }
+  major: { min_score: 70, max_score: 100 }
+  major_requires_corroboration: true
+priorities:
+  assisted: P3
+  major: P1
+tier_actions:
+  assisted:
+    - servicenow.create_major_incident
+    - servicenow.link_tickets
+    - servicenow.add_work_note
+    - servicenow.close_linked_tickets
+    - notify.resolver_email
+    - notify.teams_channel
+  major:
+    - servicenow.create_major_incident
+    - servicenow.link_tickets
+    - servicenow.add_work_note
+    - servicenow.close_linked_tickets
+    - contact_center.set_ivr_banner
+    - contact_center.clear_ivr_banner
+    - notify.resolver_email
+    - notify.teams_channel
+approval:
+  link_ttl_minutes: 60
+  single_use: true
+  timeout_minutes: 30
+  reminder_after_minutes: 15
+  approvers:
+    assisted: [service-desk-leads]
+    major: [incident-managers, service-desk-leads]
+approver_members:
+  service-desk-leads: [sdl-01, sdl-02]
+  incident-managers: [im-01]
+recovery:
+  check_interval_minutes: 5
+  healthy_checks_required: 2
+sanitise:
+  id_patterns:
+    - '\b(?:EMP|UID|CTS)[-_]?\d{4,}\b'
+    - '\b\d{6,8}\b'
+  keep_phrases: [Outlook, Web, Global, Protect, Microsoft, Teams, Office, Service, Desk, Wi-Fi, SAP, VPN, Since, Monday, Not, Cannot, Unable, Password, Email, Network, Printer]
+allow_list:
+  read:
+    - servicenow.list_recent_tickets
+    - servicenow.get_ticket
+    - observability.get_active_alerts
+    - observability.get_recent_changes
+    - observability.get_m365_service_health
+    - observability.get_endpoint_health
+    - probes.list_probe_targets
+    - probes.run_probe
+    - contact_center.get_call_volume
+    - contact_center.get_top_intents
+  write_requires_approval:
+    - servicenow.create_major_incident
+    - servicenow.link_tickets
+    - servicenow.add_work_note
+    - servicenow.close_linked_tickets
+    - contact_center.set_ivr_banner
+    - contact_center.clear_ivr_banner
+    - notify.resolver_email
+    - notify.teams_channel
+  notify_without_approval:
+    - notify.approval_request
+    - notify.reminder
+    - notify.expiry
+    - notify.failure
+never:
+  - "delete or modify tickets not linked to this case"
+  - "run probes against targets not in services.yaml"
+  - "send notifications to groups outside the service's resolver list"

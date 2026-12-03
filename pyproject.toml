@@ -1,0 +1,18 @@
+[project]
+name = "ticket-surge-sentinel"
+version = "0.1.0"
+description = "Human-approved surge detection and incident coordination (hackathon MVP)"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+line-length = 110
+extend-exclude = [".superpowers"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
