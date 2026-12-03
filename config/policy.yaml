@@ -61,7 +61,10 @@ sanitise:
   id_patterns:
     - '\b(?:EMP|UID|CTS)[-_]?\d{4,}\b'
     - '\b\d{6,8}\b'
-  keep_phrases: [Outlook, Web, Global, Protect, Microsoft, Teams, Office, Service, Desk, Wi-Fi, SAP, VPN, Since, Monday, Not, Cannot, Unable, Password, Email, Network, Printer]
+  keep_phrases: [Outlook, Web, Global, Protect, Microsoft, Teams, Office, Service, Desk, Since, Monday, Not,
+                 Cannot, Unable, Password, Email, Network, Printer, Remote, Access, Calling, Sign, Major,
+                 Incident, Ticket, Surge, Sentinel, Chennai, Bengaluru, Pune, Hyderabad, Shared, Mailbox,
+                 Mail, Print, Account, Locked, "No", Vendor]
 allow_list:
   read:
     - servicenow.list_recent_tickets
