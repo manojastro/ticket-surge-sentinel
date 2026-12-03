@@ -57,7 +57,7 @@ class LlmAssessment(BaseModel):
     hypothesis: str
     affected_service: str
     likely_scope: str
-    llm_confidence: float
+    llm_confidence: float = Field(ge=0, le=1)
     recommended_tier: Tier
     rationale: str
 
