@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ticket Surge Sentinel</title>
+<style>
+  :root { --ink:#14202b; --muted:#5b6b7a; --line:#d6dbe1; --card:#fff; --bg:#eef1f4;
+          --blue:#1d5fa7; --green:#1e7a46; --red:#a12d2d; --amber:#b7791f; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:17px/1.45 "Segoe UI",system-ui,sans-serif; color:var(--ink); background:var(--bg); }
+  header { display:flex; gap:14px; align-items:center; flex-wrap:wrap; padding:12px 22px;
+           background:#12263a; color:#fff; }
+  header h1 { font-size:22px; margin:0 auto 0 0; }
+  select, button, input, textarea { font:inherit; }
+  select { padding:6px 8px; border-radius:6px; }
+  button { padding:7px 16px; border:0; border-radius:6px; background:var(--blue); color:#fff;
+           font-weight:600; cursor:pointer; }
+  button:disabled { opacity:.5; cursor:wait; }
+  main { display:grid; grid-template-columns:330px 1fr; gap:16px; padding:16px 22px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 18px;
+          margin-bottom:14px; }
+  .card h2 { font-size:15px; text-transform:uppercase; letter-spacing:.05em; color:var(--muted);
+             margin:0 0 8px; }
+  .row { display:grid; grid-template-columns:1fr 1fr; gap:14px; }
+  .case { cursor:pointer; border:2px solid var(--line); border-radius:8px; padding:10px; margin-bottom:8px; }
+  .case.on { border-color:var(--blue); }
+  .badge { display:inline-block; padding:2px 10px; border-radius:20px; font-size:14px; font-weight:700;
+           background:#e4e8ec; }
+  .awaiting_approval, .awaiting_recovery, .awaiting_resolution { background:#fff0c2; color:#6b4a05; }
+  .monitoring, .executing { background:#d8e9fb; color:#123f6e; }
+  .resolved { background:#d6f1e0; color:#145c33; }
+  .failed, .rejected, .expired { background:#f8dada; color:#7d1f1f; }
+  .gate { background:#fff3cd; border:2px solid var(--amber); }
+  .gate strong { font-size:21px; }
+  .gate .controls { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-top:10px; }
+  .approve { background:var(--green); } .reject { background:var(--red); }
+  .lead { background:#10253b; color:#fff; border:0; }
+  .lead h2 { color:#9fc2e8; } .lead .big { font-size:34px; font-weight:800; }
+  .lead small { color:#c9d6e3; }
+  .big { font-size:30px; font-weight:800; }
+  ul { margin:0; padding-left:20px; }
+  li.yes { list-style:"\2714  "; color:var(--green); font-weight:600; }
+  li.no { list-style:"\2013  "; color:var(--muted); }
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  td { border-top:1px solid var(--line); padding:4px 6px; vertical-align:top; word-break:break-word; }
+  .scroll { max-height:340px; overflow:auto; }
+  pre { white-space:pre-wrap; font:14px/1.5 Consolas,monospace; margin:0; }
+  textarea { width:100%; min-height:220px; font:14px Consolas,monospace; }
+  svg { width:100%; height:210px; display:block; }
+  #error { color:#ffd0d0; font-weight:600; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Ticket Surge Sentinel</h1>
+  <span id="error"></span>
+  <span id="mode"></span>
+  <select id="scenario" aria-label="Scenario"></select>
+  <button id="load">Load scenario</button>
+  <button class="step" data-min="5">+5 min</button>
+  <button class="step" data-min="30">+30 min</button>
+  <strong id="clock">No scenario loaded</strong>
+</header>
+<main>
+  <aside>
+    <div class="card"><h2>Cases</h2><div id="cases"></div></div>
+    <div class="card"><h2>IVR banner</h2><div id="banner">Off</div></div>
+  </aside>
+  <section>
+    <div id="lead"></div>
+    <div id="detail"></div>
+  </section>
+</main>
+<script>
+"use strict";
+let selected = null, busy = false, lastDetail = "";
+const $ = id => document.getElementById(id);
+
+// All dynamic text goes through textContent, so ticket text can never become markup.
+function el(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (key === "class") node.className = value; else if (key === "text") node.textContent = value;
+    else node[key] = value;
+  }
+  node.append(...children.filter(c => c !== null));
+  return node;
+}
+const card = (title, ...body) => el("div", {class: "card"}, el("h2", {text: title}), ...body);
+const time = iso => iso ? iso.slice(11, 16) : "-";
+const badge = status => el("span", {class: "badge " + status, text: status.replaceAll("_", " ")});
+
+function chart(series) {
+  const ns = "http://www.w3.org/2000/svg", width = 1000, height = 200;
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+  const make = (tag, attrs, text) => {
+    const node = document.createElementNS(ns, tag);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+    if (text) node.textContent = text;
+    svg.append(node);
+  };
+  if (!series.length) return svg;
+  const top = Math.max(10, ...series.map(p => Math.max(p.observed, p.expected)));
+  const step = (width - 50) / series.length, y = v => 170 - (v / top) * 150;
+  series.forEach((p, i) => {
+    make("rect", {x: 45 + i * step, y: y(p.observed), width: Math.max(2, step - 3),
+                  height: 170 - y(p.observed), fill: p.observed > p.expected * 3 + 5 ? "#c0392b" : "#6c8fb5"});
+    if (i % Math.ceil(series.length / 8) === 0)
+      make("text", {x: 45 + i * step, y: 190, "font-size": 13, fill: "#5b6b7a"}, time(p.at));
+  });
+  make("polyline", {fill: "none", stroke: "#14202b", "stroke-width": 2, "stroke-dasharray": "6 4",
+    points: series.map((p, i) => `${45 + i * step + step / 2},${y(p.expected)}`).join(" ")});
+  make("text", {x: 2, y: 22, "font-size": 13, fill: "#5b6b7a"}, String(top));
+  make("text", {x: 2, y: 172, "font-size": 13, fill: "#5b6b7a"}, "0");
+  make("text", {x: 700, y: 14, "font-size": 13, fill: "#14202b"}, "bars: observed   dashed: expected");
+  return svg;
+}
+
+async function api(path, options) {
+  const response = await fetch(path, options);
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(body.message || body.detail || response.statusText);
+  return body;
+}
+const post = (path, body) => api(path, {method: "POST",
+  headers: {"content-type": "application/json", "accept": "application/json"}, body: JSON.stringify(body)});
+
+async function act(work) {
+  if (busy) return;
+  busy = true;
+  document.querySelectorAll("button").forEach(b => b.disabled = true);
+  $("error").textContent = "";
+  try { await work(); } catch (error) { $("error").textContent = error.message; }
+  busy = false;
+  document.querySelectorAll("button").forEach(b => b.disabled = false);
+  lastDetail = "";
+  await refresh();
+}
+
+function leadPanel(lead) {
+  if (!lead) return null;
+  const headline = lead.proposed_at
+    ? `Scripted MI declaration ${time(lead.declared_at)}. Sentinel major proposal ${time(lead.proposed_at)}. Lead time ${lead.lead_time_min} minutes.`
+    : `Scripted MI declaration ${time(lead.declared_at)}. No major proposal yet.`;
+  return el("div", {class: "card lead"}, el("h2", {text: "Detection lead time"}),
+    el("div", {class: "big", text: headline}),
+    el("small", {text: lead.label + " Targets still to validate: 50% faster detection, 30% fewer duplicates."}));
+}
+
+function gatePanel(c) {
+  if (!c.pending_gate) return null;
+  const names = {propose: "approve the proposal", recovery: "confirm recovery", resolve: "confirm resolution"};
+  const approver = el("select", {}, ...c.approvers.map(a => el("option", {text: a})));
+  const draft = c.pending_gate === "resolve" ? el("textarea", {value: c.postmortem_draft}) : null;
+  const button = (action, label) => c.approval_links[action] ? el("button", {class: action, text: label,
+    onclick: () => act(() => post(c.approval_links[action],
+      {approver_id: approver.value, postmortem: draft && action === "approve" ? draft.value : undefined}))}) : null;
+  return el("div", {class: "card gate"},
+    el("strong", {text: `Human approval required: ${names[c.pending_gate]}`}),
+    el("div", {class: "controls"}, el("span", {text: "Approver"}), approver,
+      button("approve", "Approve"), button("reject", c.pending_gate === "recovery" ? "Not recovered" : "Reject")),
+    draft);
+}
+
+function detail(c) {
+  const a = c.assessment, s = c.surge;
+  const summary = card("Case", el("div", {}, badge(c.status), " ", el("b", {text: `${c.service_name}, ${s.location}`})),
+    el("div", {class: "big", text: `${c.tier.toUpperCase()} · ${Math.round(a.final_confidence * 100)}% confidence`}),
+    el("div", {text: a.hypothesis}),
+    el("div", {text: `Evidence score ${a.evidence_score}/100. Assessed by ${a.assessment_source}.`}),
+    el("div", {text: `Surge: ${s.observed} in the last window vs ${s.expected_mean} expected (z = ${s.z_score}). ` +
+      `Channels: ${s.channels.map(n => n === "ivr" ? "IVR calls" : n).join(" and ")}.`}),
+    c.recovery_checks?.length ? el("div", {text: `Recovery checks: ${c.recovery_checks.length} run, ` +
+      `${c.healthy_streak} healthy in a row (2 needed before a human is asked).`}) : "");
+  const evidence = card("Evidence checklist (as at the decision)", el("ul", {},
+    el("li", {class: "yes", text: `Surge strength, z = ${s.z_score}`}),
+    el("li", {class: s.corroborated ? "yes" : "no", text: "Tickets and IVR surged together"}),
+    ...c.evidence.map(e => el("li", {class: e.supports_outage ? "yes" : "no",
+      text: `${e.source.replaceAll("_", " ")}: ${e.detail}` + (e.weight ? ` (+${e.weight})` : "")}))));
+  const actions = card("Proposed actions", el("ul", {}, ...c.action_plan.map(t => el("li", {text: t}))));
+  const done = card("Actions taken", c.actions.length
+    ? el("ul", {}, ...c.actions.map(t => el("li", {class: "yes", text: t})))
+    : el("div", {text: "Nothing has been written. Writes need approval."}));
+  const titles = card("Ticket titles (untrusted user text, masked)",
+    el("ul", {}, ...[...new Set(c.titles)].slice(0, 8).map(t => el("li", {text: t}))));
+  const errors = c.errors.length ? card("Errors", el("ul", {}, ...c.errors.map(t => el("li", {text: t})))) : null;
+  const post_mortem = c.postmortem_draft && c.pending_gate !== "resolve"
+    ? card("Postmortem", el("pre", {text: c.postmortem_draft})) : null;
+  const rows = c.audit.slice().reverse().map(e => el("tr", {},
+    el("td", {text: time(e.ts)}), el("td", {text: e.actor}), el("td", {text: e.action}),
+    el("td", {text: JSON.stringify(e.detail).slice(0, 240)})));
+  const audit = card("Audit trail (newest first, hash chained)",
+    el("div", {class: "scroll"}, el("table", {}, ...rows)));
+  return [gatePanel(c), el("div", {class: "row"}, summary, evidence),
+    card("Tickets and calls per 5 minutes", chart(c.series)),
+    el("div", {class: "row"}, actions, done), errors, post_mortem, titles, audit].filter(Boolean);
+}
+
+async function refresh() {
+  if (busy) return;
+  const data = await api("/cases");
+  const pick = $("scenario");
+  if (!pick.options.length) pick.append(...data.scenarios.map(n => el("option", {text: n})));
+  $("mode").textContent = `Mock data · assessor: ${data.llm}`;
+  $("clock").textContent = data.now ? `Demo clock ${data.now.slice(0, 10)} ${time(data.now)} IST` : "No scenario loaded";
+  $("banner").textContent = Object.values(data.banner)[0] || "Off";
+  if (!data.cases.some(c => c.case_id === selected)) selected = data.cases.at(-1)?.case_id ?? null;
+  $("cases").replaceChildren(...(data.cases.length ? data.cases.map(c => el("div", {
+    class: "case" + (c.case_id === selected ? " on" : ""),
+    onclick: () => { selected = c.case_id; lastDetail = ""; refresh(); }},
+    el("div", {}, badge(c.status)), el("b", {text: `${c.service} · ${c.location}`}),
+    el("div", {text: `${c.tier} · ${c.confidence === null ? "-" : Math.round(c.confidence * 100) + "%"}`})))
+    : [el("div", {text: data.scenario ? "Quiet: no surge detected." : "Load a scenario."})]));
+  const panel = leadPanel(data.leadtime);
+  $("lead").replaceChildren(...(panel ? [panel] : []));
+  const next = selected ? await api(`/cases/${encodeURIComponent(selected)}`) : null;
+  const key = JSON.stringify(next ?? data.watch);
+  if (key === lastDetail) return;
+  lastDetail = key;
+  $("detail").replaceChildren(...(next ? detail(next) : data.scenario
+    ? [card(`Live volume: ${data.scenario.service}, ${data.scenario.location}`, chart(data.watch))] : []));
+}
+
+$("load").onclick = () => act(async () => { selected = null; await post("/dev/ingest-scenario", {name: $("scenario").value}); });
+document.querySelectorAll(".step").forEach(b => b.onclick = () => act(() => post("/dev/advance-time", {minutes: Number(b.dataset.min)})));
+refresh();
+setInterval(() => { if (!document.activeElement?.matches("select, textarea")) refresh().catch(() => {}); }, 5000);
+</script>
+</body>
+</html>

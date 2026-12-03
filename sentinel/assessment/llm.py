@@ -53,7 +53,7 @@ def _ask(client, model: str, prompt: str) -> LlmAssessment:
 def _rules(surge: SurgeSignal, service: Service, score: int, fired: list[str],
            policy: Policy) -> LlmAssessment:
     tier = decide_tier(score, surge.corroborated, policy)
-    where = surge.location or "all sites"
+    where = (surge.location or "all sites").title()
     hypothesis = (f"Probable {service.name} outage affecting {where}" if tier != "observe"
                   else f"Elevated {service.name} volume in {where}, outage not supported")
     return LlmAssessment(

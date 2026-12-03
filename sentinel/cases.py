@@ -50,7 +50,7 @@ class CaseService:
             db.execute("CREATE TABLE IF NOT EXISTS cases (case_id TEXT PRIMARY KEY, opened TEXT)")
 
     @classmethod
-    async def create(cls, settings: Settings, transport, llm_client=None) -> "CaseService":
+    async def create(cls, settings: Settings, transport, llm_client=None) -> CaseService:
         policy = load_policy(ROOT / "config/policy.yaml")
         services = load_services(ROOT / "config/services.yaml")
         settings.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -250,6 +250,9 @@ class CaseService:
         })
 
     # ---- reading
+
+    def policy_approvers(self, tier: str | None) -> list[str]:
+        return self.gateway.engine.approvers_for(tier or "")
 
     def _config(self, case_id: str) -> dict:
         return {"configurable": {"thread_id": case_id}, "recursion_limit": 50}
