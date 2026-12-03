@@ -1,0 +1,7 @@
+name: monday_morning_normal
+title: Normal Monday morning rush
+t0: "2026-11-30T09:00:00+05:30"
+service: password_reset
+location: chennai
+expected_tiers: []
+duration_min: 90

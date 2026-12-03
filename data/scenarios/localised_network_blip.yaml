@@ -1,0 +1,12 @@
+name: localised_network_blip
+title: Short network blip at one site
+t0: "2026-12-02T15:00:00+05:30"
+service: network
+location: pune
+tickets_per_bucket: 9
+calls_per_bucket: 9
+alerts:
+  - { at_min: 5, summary: "Access switch flapping" }
+expected_tiers: [observe, assisted]
+recover_at_min: 20
+duration_min: 60
