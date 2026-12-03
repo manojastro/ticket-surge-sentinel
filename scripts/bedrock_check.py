@@ -1,5 +1,6 @@
 """One live Bedrock assessment on synthetic data. Needs AWS sign-in; billed to that account."""
 
+import json
 import sys
 import tempfile
 from dataclasses import replace
@@ -41,6 +42,11 @@ def main() -> int:
     print(f"confidence={result.final_confidence} hypothesis={result.hypothesis}")
     for reason in failures:
         print(f"Bedrock failed: {reason}")
+    if result.assessment_source == "bedrock":
+        # The submission PDFs claim a live Bedrock call only when this file exists.
+        proof = ROOT / "reports" / "bedrock.json"
+        proof.write_text(json.dumps({"source": "bedrock", "model": settings.anthropic_model,
+                                     "date": datetime.now().strftime("%d %b %Y")}), encoding="utf-8")
     return 0 if result.assessment_source == "bedrock" else 1
 
 
