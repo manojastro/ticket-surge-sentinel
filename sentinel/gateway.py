@@ -47,7 +47,8 @@ class Gateway:
         self.retries = retries
         self.backoff_s = backoff_s
 
-    async def call(self, server: str, tool: str, args: dict[str, Any], ctx: CaseContext) -> dict:
+    async def call(self, server: str, tool: str, args: dict[str, Any], ctx: CaseContext,
+                   key: str | None = None, timeout_s: float | None = None) -> dict:
         action = f"{server}.{tool}"
         write = action in self.engine.policy.allow_list.write_requires_approval
         gate = "recovery" if action in RECOVERY_GATED else "propose"
@@ -58,12 +59,12 @@ class Gateway:
             self._log(ctx, "tool_blocked", {"tool": action, "args": args, "reason": reason})
             raise ToolBlocked(f"{action}: {reason}")
         if write:
-            args = {**args, "idempotency_key": f"{ctx.case_id}:{action}"}
+            args = {**args, "idempotency_key": f"{ctx.case_id}:{key or action}"}
         attempts = 1 if write else 1 + self.retries
         for attempt in range(1, attempts + 1):
             try:
                 result = await asyncio.wait_for(
-                    self.transport.call(server, tool, args), self.timeout_s)
+                    self.transport.call(server, tool, args), timeout_s or self.timeout_s)
             except Exception as error:
                 timed_out = isinstance(error, TimeoutError)
                 if attempt < attempts:

@@ -1,0 +1,398 @@
+"""Workflow nodes.
+
+Gate nodes only interrupt and record the answer: a resumed node runs again from its start,
+so side effects live in the nodes before and after the gates.
+"""
+
+import asyncio
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import timedelta
+
+from langgraph.types import interrupt
+
+from sentinel.assessment.evidence import (
+    apply_weights,
+    build_evidence,
+    decide_tier,
+    score_evidence,
+)
+from sentinel.assessment.llm import assess
+from sentinel.assessment.sanitize import mask, sanitise_titles
+from sentinel.audit import AuditLog
+from sentinel.gateway import CaseContext, Gateway, ToolBlocked, ToolError
+from sentinel.graph.state import SentinelState
+from sentinel.models import ApprovalRecord, Assessment, Evidence, ProposedIncident, SurgeSignal
+from sentinel.notify.approval_links import LinkPayload, sign
+from sentinel.notify.notifier import AI_LABEL, render_message
+from sentinel.policy import Policy, Service
+from sentinel.postmortem import draft_postmortem
+from sentinel.settings import Settings
+
+RANK = {"observe": 0, "assisted": 1, "major": 2}
+
+
+@dataclass
+class Deps:
+    settings: Settings
+    policy: Policy
+    services: dict[str, Service]
+    clock: object
+    gateway: Gateway
+    notifier: object
+    audit: AuditLog
+    titles_for: Callable[[list[str]], list[str]]
+    elevated: Callable[[str, str | None], bool]
+    llm_client: object = None
+
+
+class Nodes:
+    def __init__(self, deps: Deps):
+        self.d = deps
+
+    # ---- helpers
+
+    def _surge(self, state) -> SurgeSignal:
+        return SurgeSignal.model_validate(state["surge"])
+
+    def _service(self, state) -> Service:
+        return self.d.services[state["surge"]["service"]]
+
+    def _context(self, state, tier: str | None = None) -> CaseContext:
+        proposal = state.get("proposal") or {}
+        numbers = set(proposal.get("duplicate_ticket_numbers", []))
+        return CaseContext(
+            case_id=state["case_id"],
+            tier=tier or state.get("proposed_tier") or "observe",
+            service=state["surge"]["service"],
+            ticket_numbers=numbers,
+            approvals=[ApprovalRecord.model_validate(a) for a in state.get("approvals", [])],
+            parent=state.get("parent"),
+        )
+
+    def _log(self, state, action: str, detail: dict, actor: str = "sentinel") -> None:
+        self.d.audit.append(state["case_id"], actor, action, detail)
+
+    def _view(self, state) -> dict:
+        assessment = state.get("assessment") or {}
+        proposal = state.get("proposal") or {}
+        return {
+            "case_id": state["case_id"],
+            "service": self._service(state).name,
+            "location": state["surge"]["location"],
+            "tier": state.get("proposed_tier") or state.get("tier", "observe"),
+            "confidence": assessment.get("final_confidence", 0.0),
+            "hypothesis": assessment.get("hypothesis", ""),
+            "evidence": [e["detail"] for e in state.get("evidence", [])],
+            "actions": self.action_list(proposal, state.get("proposed_tier")),
+        }
+
+    def action_list(self, proposal: dict, tier: str | None) -> list[str]:
+        if not proposal:
+            return []
+        steps = [
+            f"Create parent incident ({proposal['priority']}) for {proposal['resolver_group']}",
+            f"Link {len(proposal['duplicate_ticket_numbers'])} duplicate tickets",
+            "Add a work note",
+            "Notify the resolver group by email and Teams",
+        ]
+        if tier == "major":
+            steps.append(f"Set the IVR banner on queues: {', '.join(proposal['queues'])}")
+        return steps
+
+    def _notify(self, state, kind: str, key: str, links: dict[str, str] | None = None) -> None:
+        """Send once per key. Approver messages need no approval; resolver messages do."""
+        if any(e.action == "notification" and e.detail["key"] == key
+               for e in self.d.audit.read(state["case_id"])):
+            return
+        service = self._service(state)
+        tier = state.get("proposed_tier") or "assisted"
+        approved = self._context(state).approved("propose")
+        if kind == "resolver":
+            email_to, channel = service.email, service.teams_channel
+            actions = ("notify.resolver_email", "notify.teams_channel")
+        else:
+            groups = self.d.policy.approval.approvers[tier]
+            email_to = ", ".join(f"{group}@example.com" for group in groups)
+            channel = "#sentinel-approvals"
+            actions = (f"notify.{kind}", f"notify.{kind}")
+        for action in actions:
+            decision = self.d.gateway.engine.can(action, tier, "sentinel", approved)
+            if not decision.allowed:
+                self._log(state, "tool_blocked", {"tool": action, "reason": decision.reason})
+                raise ToolBlocked(f"{action}: {decision.reason}")
+        base = self.d.settings.base_url.rstrip("/")
+        urls = {name: f"{base}/approvals/{token}" for name, token in (links or {}).items()}
+        template = "approval_request" if kind == "approval_request" else kind
+        subject, body = render_message(template, self._view(state), urls)
+        self.d.notifier.send_email(email_to, subject, body)
+        self.d.notifier.post_teams(channel, {"title": subject, "note": AI_LABEL, "links": urls})
+        self._log(state, "notification", {"key": key, "kind": kind, "to": email_to,
+                                          "channel": channel, "subject": subject})
+
+    def _links(self, state, gate: str, level: int) -> dict[str, str]:
+        expiry = self.d.clock.now() + timedelta(minutes=self.d.policy.approval.link_ttl_minutes)
+        return {
+            action: sign(LinkPayload(
+                case_id=state["case_id"], gate=gate, action=action, level=level,
+                exp=int(expiry.timestamp()), nonce=uuid.uuid4().hex),
+                self.d.settings.approval_secret)
+            for action in ("approve", "reject")
+        }
+
+    def _open_gate(self, state, gate: str, status: str, extra: dict) -> dict:
+        """Create links, notify approvers and mark the gate as waiting."""
+        merged = {**state, **extra}
+        level = merged.get("escalation_level", 0)
+        links = self._links(merged, gate, level)
+        now = self.d.clock.now().isoformat()
+        self._notify(merged, "approval_request", f"request:{gate}:{level}:{now}", links)
+        self._log(merged, "gate_opened", {"gate": gate, "level": level})
+        return {**extra, "links": links, "status": status, "pending_gate": gate,
+                "gate_opened_at": now, "reminded_at": now, "reminded": False}
+
+    def _fail(self, state, step: str, error: Exception) -> dict:
+        message = mask(f"{step} failed: {error}", self.d.policy.sanitise)[:300]
+        self._log(state, "execution_failed", {"step": step, "error": message})
+        self._notify(state, "failure", f"failure:{step}")
+        return {"status": "failed", "errors": [*state.get("errors", []), message],
+                "pending_gate": None, "closed_at": self.d.clock.now().isoformat()}
+
+    # ---- investigation
+
+    async def enrich(self, state: SentinelState) -> dict:
+        surge, service = self._surge(state), self._service(state)
+        reads = [
+            ("observability", "get_active_alerts", {"service": surge.service}),
+            ("observability", "get_recent_changes", {"service": surge.service, "hours": 24}),
+            ("observability", "get_m365_service_health", {}),
+            ("observability", "get_endpoint_health", {"location": surge.location}),
+            *[("probes", "run_probe", {"target_id": t}) for t in service.probe_targets],
+        ]
+        results = await self.d.gateway.call_many(reads, self._context(state))
+        errors = [f"{server}.{tool}: {result}"[:300]
+                  for (server, tool, _), result in zip(reads, results, strict=True)
+                  if isinstance(result, Exception)]
+        raw = {
+            key: result if isinstance(result, Exception) else result["items"]
+            for key, result in zip(
+                ("alerts", "changes", "m365_health", "endpoint_health"), results[:4], strict=True)
+        }
+        probes = [r for r in results[4:] if not isinstance(r, Exception)]
+        raw["probes"] = probes if probes else ToolError("no probe result")
+        evidence = apply_weights(build_evidence(raw, surge, self.d.clock.now()), self.d.policy)
+        titles = sanitise_titles(self.d.titles_for(surge.candidate_ticket_numbers), self.d.policy)
+        return {"evidence": [e.model_dump() for e in evidence], "titles": titles,
+                "errors": sorted(set(state.get("errors", []) + errors))}
+
+    async def assess(self, state: SentinelState) -> dict:
+        surge = self._surge(state)
+        evidence = [Evidence.model_validate(e) for e in state["evidence"]]
+        score, fired = score_evidence(surge, evidence, self.d.policy)
+        previous = state.get("assessment")
+        if previous and (previous["evidence_score"], previous["fired_signals"]) == (score, fired):
+            return {}  # nothing new: do not ask the model again
+        result = await asyncio.to_thread(
+            assess, surge, evidence, state["titles"], self._service(state), self.d.policy,
+            self.d.settings, self.d.audit, state["case_id"], self.d.llm_client)
+        return {"assessment": result.model_dump()}
+
+    async def decide_tier(self, state: SentinelState) -> dict:
+        assessment = Assessment.model_validate(state["assessment"])
+        tier = decide_tier(
+            assessment.evidence_score, state["surge"]["corroborated"], self.d.policy)
+        if tier != state.get("tier"):
+            self._log(state, "tier_decision", {"tier": tier, "score": assessment.evidence_score,
+                                               "signals": assessment.fired_signals})
+        return {"tier": tier}
+
+    def after_tier(self, state: SentinelState) -> str:
+        proposed = state.get("proposed_tier")
+        if proposed is None:
+            return "log_only" if state["tier"] == "observe" else "propose"
+        return "propose" if RANK[state["tier"]] > RANK[proposed] else "approval_gate"
+
+    async def log_only(self, state: SentinelState) -> dict:
+        self._log(state, "observed", {"reason": "score below the assisted tier"})
+        return {"status": "observed", "closed_at": self.d.clock.now().isoformat()}
+
+    async def propose(self, state: SentinelState) -> dict:
+        surge, service, tier = self._surge(state), self._service(state), state["tier"]
+        superseding = state.get("proposed_tier") is not None
+        level = state.get("escalation_level", 0) + (1 if superseding else 0)
+        assessment = state["assessment"]
+        where = (surge.location or "all sites").title()
+        major = tier == "major"
+        proposal = ProposedIncident(
+            short_description=f"{service.name} disruption in {where}",
+            description=(f"{AI_LABEL}\n{assessment['hypothesis']}\n"
+                         f"Surge: {surge.observed} in the last window against "
+                         f"{surge.expected_mean} expected (z={surge.z_score}).\n"
+                         f"Confidence {assessment['final_confidence']:.0%}."),
+            service=surge.service,
+            priority=self.d.policy.priorities[tier],
+            resolver_group=service.resolver_group,
+            duplicate_ticket_numbers=surge.candidate_ticket_numbers,
+            ivr_banner_text=service.banner_template.format(location=where) if major else "",
+            queues=service.ivr_queues if major else [],
+        ).model_dump()
+        extra = {"proposal": proposal, "proposed_tier": tier, "escalation_level": level}
+        self._log({**state, **extra}, "proposal", {
+            "tier": tier, "level": level, "priority": proposal["priority"],
+            "duplicates": len(proposal["duplicate_ticket_numbers"])})
+        return self._open_gate(state, "propose", "awaiting_approval", extra)
+
+    # ---- gates
+
+    def _gate(self, state: SentinelState, gate: str) -> dict:
+        event = interrupt({"gate": gate, "case_id": state["case_id"]})
+        if event["type"] == "reevaluate":
+            update = {"event": event}
+            if event.get("surge"):
+                update["surge"] = event["surge"]
+            return update
+        if event["type"] not in ("approve", "reject"):
+            return {"event": event}
+        record = ApprovalRecord(
+            gate=gate, decision="approved" if event["type"] == "approve" else "rejected",
+            approver=event["approver"], decided_at=self.d.clock.now(),
+            comment=event.get("comment"), escalation_level=state.get("escalation_level", 0))
+        self._log(state, "approval_decision", record.model_dump(mode="json"), event["approver"])
+        update = {"event": event, "pending_gate": None, "links": {},
+                  "approvals": [*state.get("approvals", []), record.model_dump(mode="json")]}
+        if gate == "propose" and event["type"] == "approve":
+            update["status"] = "executing"
+        if gate == "resolve" and event["type"] == "reject":
+            update["pending_gate"] = "resolve"  # the draft is sent back; the gate stays open
+            update["links"] = self._links(state, gate, state.get("escalation_level", 0))
+        if gate == "resolve" and event.get("postmortem"):
+            update["postmortem_draft"] = mask(event["postmortem"], self.d.policy.sanitise)
+        return update
+
+    async def approval_gate(self, state: SentinelState) -> dict:
+        return self._gate(state, "propose")
+
+    async def recovery_gate(self, state: SentinelState) -> dict:
+        return self._gate(state, "recovery")
+
+    async def resolve_gate(self, state: SentinelState) -> dict:
+        return self._gate(state, "resolve")
+
+    async def remind(self, state: SentinelState) -> dict:
+        gate, level = state["pending_gate"], state.get("escalation_level", 0)
+        links = self._links(state, gate, level)
+        now = self.d.clock.now().isoformat()
+        self._notify(state, "reminder", f"reminder:{gate}:{level}:{now}", links)
+        return {"links": {**links}, "reminded": True, "reminded_at": now}
+
+    async def expire(self, state: SentinelState) -> dict:
+        self._notify(state, "expiry", f"expiry:{state.get('escalation_level', 0)}")
+        self._log(state, "expired", {"gate": "propose"})
+        return {"status": "expired", "pending_gate": None, "links": {},
+                "closed_at": self.d.clock.now().isoformat()}
+
+    async def record_rejection(self, state: SentinelState) -> dict:
+        self._log(state, "rejected", {"writes": 0})
+        return {"status": "rejected", "closed_at": self.d.clock.now().isoformat()}
+
+    # ---- actions
+
+    async def execute_actions(self, state: SentinelState) -> dict:
+        proposal, ctx = state["proposal"], self._context(state)
+        done: list[str] = []
+        parent, banner_set, step = state.get("parent"), False, "create_major_incident"
+        gateway = self.d.gateway
+        try:
+            created = await gateway.call("servicenow", step, {
+                key: proposal[key] for key in
+                ("short_description", "description", "service", "priority", "resolver_group")}, ctx)
+            parent = ctx.parent = created["number"]
+            done.append(f"Created parent incident {parent}")
+            if proposal["duplicate_ticket_numbers"]:
+                step = "link_tickets"
+                linked = await gateway.call("servicenow", step, {
+                    "parent": parent, "children": proposal["duplicate_ticket_numbers"]}, ctx)
+                done.append(f"Linked {linked['linked']} duplicate tickets")
+            step = "add_work_note"
+            await gateway.call("servicenow", step, {
+                "number": parent,
+                "note": f"{AI_LABEL} Actions approved by {state['approvals'][-1]['approver']}."}, ctx)
+            done.append("Added work note")
+            step = "notify_resolver"
+            self._notify({**state, "parent": parent}, "resolver", "resolver")
+            done.append("Notified resolver group by email and Teams")
+            if state["proposed_tier"] == "major":
+                step = "set_ivr_banner"
+                await gateway.call("contact_center", step, {
+                    "message": proposal["ivr_banner_text"], "queues": proposal["queues"]}, ctx)
+                banner_set = True
+                done.append("Set IVR banner")
+        except (ToolError, ToolBlocked, OSError) as error:
+            failed = self._fail({**state, "parent": parent}, step, error)
+            return {**failed, "parent": parent, "actions": [*state.get("actions", []), *done]}
+        return {"parent": parent, "banner_set": banner_set, "status": "monitoring",
+                "healthy_streak": 0, "actions": [*state.get("actions", []), *done]}
+
+    async def await_recovery(self, state: SentinelState) -> dict:
+        return {"event": interrupt({"gate": "recovery_check", "case_id": state["case_id"]})}
+
+    async def check_recovery(self, state: SentinelState) -> dict:
+        service = self._service(state)
+        reads = [("probes", "run_probe", {"target_id": t}) for t in service.probe_targets]
+        results = await self.d.gateway.call_many(reads, self._context(state))
+        probes_ok = all(not isinstance(r, Exception) and r["status"] == "ok" for r in results)
+        elevated = self.d.elevated(state["surge"]["service"], state["surge"]["location"])
+        healthy = probes_ok and not elevated
+        streak = state.get("healthy_streak", 0) + 1 if healthy else 0
+        check = {"at": self.d.clock.now().isoformat(), "healthy": healthy,
+                 "probes_ok": probes_ok, "volume_elevated": elevated}
+        self._log(state, "recovery_check", check)
+        return {"healthy_streak": streak,
+                "recovery_checks": [*state.get("recovery_checks", []), check]}
+
+    def after_check(self, state: SentinelState) -> str:
+        needed = self.d.policy.recovery.healthy_checks_required
+        return "open_recovery_gate" if state["healthy_streak"] >= needed else "await_recovery"
+
+    async def open_recovery_gate(self, state: SentinelState) -> dict:
+        return self._open_gate(state, "recovery", "awaiting_recovery", {})
+
+    async def resume_monitoring(self, state: SentinelState) -> dict:
+        return {"status": "monitoring", "healthy_streak": 0}
+
+    async def close_out(self, state: SentinelState) -> dict:
+        proposal, ctx, gateway = state["proposal"], self._context(state), self.d.gateway
+        done: list[str] = []
+        step = "clear_ivr_banner"
+        try:
+            if state.get("banner_set"):
+                await gateway.call("contact_center", step, {"queues": proposal["queues"]}, ctx)
+                done.append("Cleared IVR banner")
+            step = "close_linked_tickets"
+            if proposal["duplicate_ticket_numbers"]:
+                closed = await gateway.call("servicenow", step, {
+                    "parent": state["parent"],
+                    "resolution_note": f"Service recovered. {AI_LABEL}"}, ctx)
+                done.append(f"Closed {closed['closed']} linked tickets")
+            step = "add_work_note"
+            await gateway.call("servicenow", step, {
+                "number": state["parent"], "note": f"Recovery confirmed by a human. {AI_LABEL}"},
+                ctx, key="final_note")
+            done.append("Added final work note")
+        except (ToolError, ToolBlocked) as error:
+            failed = self._fail(state, step, error)
+            return {**failed, "actions": [*state["actions"], *done]}
+        return {"banner_set": False, "actions": [*state["actions"], *done], "status": "executing"}
+
+    async def postmortem(self, state: SentinelState) -> dict:
+        draft = draft_postmortem(state, self.d.audit.read(state["case_id"]))
+        self._log(state, "postmortem_drafted", {"characters": len(draft)})
+        return {"postmortem_draft": draft}
+
+    async def open_resolve_gate(self, state: SentinelState) -> dict:
+        return self._open_gate(state, "resolve", "awaiting_resolution", {})
+
+    async def resolve(self, state: SentinelState) -> dict:
+        self._log(state, "resolved", {"parent": state["parent"]})
+        return {"status": "resolved", "closed_at": self.d.clock.now().isoformat()}

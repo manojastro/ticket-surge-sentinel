@@ -112,6 +112,33 @@ def detect(
     return sorted(signals, key=lambda s: (-s.z_score, s.service, s.location or ""))
 
 
+def is_elevated(
+    tickets: list[TicketEvent],
+    calls: list[CallEvent],
+    now: datetime,
+    policy: Policy,
+    services: dict[str, Service],
+    service: str,
+    location: str | None,
+) -> bool:
+    """Is either channel still at or above the threshold in the last completed bucket?"""
+    minutes = policy.detector.bucket_minutes
+    current = bucket_index(now, minutes)
+    intents = set(services[service].ivr_intents)
+    channels = [
+        [t.opened_at for t in tickets if (t.service, t.location) == (service, location)],
+        [c.started_at for c in calls if c.intent in intents and c.location == location],
+    ]
+    for moments in channels:
+        series = Series(minutes)
+        for moment in moments:
+            if bucket_index(moment, minutes) < current:
+                series.add(moment)
+        if _judge(series, current - 1, policy)[0]:
+            return True
+    return False
+
+
 def should_open_case(signal: SurgeSignal, open_surges: list[SurgeSignal], policy: Policy) -> bool:
     """Cooldown: one open case per service and location unless the surge grows a lot."""
     same_key = [
