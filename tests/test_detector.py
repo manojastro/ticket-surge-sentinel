@@ -58,7 +58,8 @@ def test_two_buckets_at_z_threshold(policy, services):
 
 def test_below_min_count_never_flags(policy, services):
     current = tickets_at(NOW - timedelta(minutes=5), 7)
-    assert run(policy, services, history(tickets_at, 0) + tickets_at(NOW - timedelta(weeks=4), 1) + current) == []
+    old = tickets_at(NOW - timedelta(weeks=4), 1)
+    assert run(policy, services, old + current) == []
 
 
 def test_incomplete_bucket_is_ignored(policy, services):
