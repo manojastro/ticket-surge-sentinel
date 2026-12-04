@@ -4,6 +4,8 @@ import json
 
 from fastapi import APIRouter, HTTPException, Request
 
+from sentinel.agents import AGENTS
+from sentinel.policy import load_policy
 from sentinel.scenarios import SCENARIO_NAMES
 from sentinel.settings import ROOT
 
@@ -26,9 +28,13 @@ async def cases(request: Request):
     runtime = _runtime(request)
     async with runtime.lock:
         service, scenario = runtime.service, runtime.scenario
+        permissions = load_policy(ROOT / "config/policy.yaml").agents
         body = {"scenarios": list(SCENARIO_NAMES), "llm": runtime.settings.llm, "cases": [],
                 "scenario": None, "now": None, "watch": [], "banner": {}, "leadtime": None,
-                "dev": runtime.settings.mode == "mock"}
+                "dev": runtime.settings.mode == "mock",
+                "slack": bool(runtime.settings.slack_bot_token or runtime.settings.slack_webhook_url),
+                "agents": {key: [name, job, permissions.get(key, [])]
+                           for key, (name, job) in AGENTS.items()}}
         if not service:
             return body
         banner = runtime.settings.data_dir / "banner.json"

@@ -88,6 +88,7 @@ class Policy(Strict):
     recovery: Recovery
     sanitise: Sanitise
     allow_list: AllowList
+    agents: dict[str, list[str]]
     never: list[str]
 
     @model_validator(mode="after")
@@ -111,6 +112,12 @@ class Policy(Strict):
                 raise ValueError(f"unknown approver group for {tier}")
         if not self.approval.single_use:
             raise ValueError("approval links must be single use")
+        listed = set(self.allow_list.read) | writes
+        for agent, tools in self.agents.items():
+            if not set(tools) <= listed:
+                raise ValueError(f"agent {agent!r} names a tool that is not on the allow-list")
+            if agent != "executor" and set(tools) & writes:
+                raise ValueError(f"only the executor may hold write tools, not {agent!r}")
         return self
 
 
@@ -179,6 +186,13 @@ class PolicyEngine:
         if not approval_present:
             return Decision(False, f"{action} needs a recorded human approval")
         return Decision(True, "approved write")
+
+    def agent_can(self, agent: str, action: str) -> Decision:
+        if agent not in self.policy.agents:
+            return Decision(False, f"agent {agent} is unknown")
+        if action not in self.policy.agents[agent]:
+            return Decision(False, f"agent {agent} may not call {action}")
+        return Decision(True, "agent permission")
 
     def approver_allowed(self, tier: str, approver_id: str) -> bool:
         groups = self.policy.approval.approvers.get(tier, [])

@@ -22,6 +22,7 @@ from sentinel.models import CallEvent, SurgeSignal, TicketEvent
 from sentinel.notify.approval_links import LinkError, NonceStore, read, verify
 from sentinel.notify.mock_outbox import MockOutbox
 from sentinel.notify.notifier import AI_LABEL
+from sentinel.notify.slack import Notifiers, SlackNotifier
 from sentinel.policy import PolicyEngine, load_policy, load_services
 from sentinel.settings import ROOT, Settings
 
@@ -49,6 +50,7 @@ class CaseService:
         self._lock = asyncio.Lock()
         self._saver_context = None
         self.graph = None
+        self.slack = None
         with closing(sqlite3.connect(settings.db_path)) as db, db:
             db.execute("CREATE TABLE IF NOT EXISTS cases (case_id TEXT PRIMARY KEY, opened TEXT)")
 
@@ -60,8 +62,11 @@ class CaseService:
         clock = MockClock(settings.data_dir / "clock.json")
         audit = AuditLog(settings.audit_path, clock)
         gateway = Gateway(PolicyEngine(policy, services), audit, transport)
-        service = cls(settings, policy, services, clock, gateway,
-                      MockOutbox(settings.outbox_dir, clock), audit, llm_client)
+        slack = SlackNotifier(settings.data_dir / "slack_threads.json", settings.slack_bot_token,
+                              settings.slack_channel, settings.slack_webhook_url)
+        notifier = Notifiers(MockOutbox(settings.outbox_dir, clock), slack)
+        service = cls(settings, policy, services, clock, gateway, notifier, audit, llm_client)
+        service.slack = slack
         service._saver_context = AsyncSqliteSaver.from_conn_string(str(settings.db_path))
         saver = await service._saver_context.__aenter__()
         service.graph = build_graph(service.nodes, saver)
@@ -85,7 +90,7 @@ class CaseService:
         floor = datetime.fromtimestamp(bucket_index(now, size) * size * 60, IST)
         since = (self._fetched_to - timedelta(minutes=2 * size) if self._fetched_to
                  else floor - timedelta(weeks=self.policy.detector.baseline_weeks + 1))
-        ctx = CaseContext(case_id="DETECT", tier="observe", service="")
+        ctx = CaseContext(case_id="DETECT", tier="observe", service="", agent="detector")
         tickets, calls = await asyncio.gather(
             self.gateway.call("servicenow", "list_recent_tickets", {"since": since.isoformat()},
                               ctx, timeout_s=READ_TIMEOUT_S),

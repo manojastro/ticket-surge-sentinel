@@ -12,6 +12,9 @@ from datetime import timedelta
 
 from langgraph.types import interrupt
 
+from sentinel.agents import comms as comms_agent
+from sentinel.agents import scribe as scribe_agent
+from sentinel.agents import skeptic as skeptic_agent
 from sentinel.assessment.evidence import (
     apply_weights,
     build_evidence,
@@ -59,7 +62,7 @@ class Nodes:
     def _service(self, state) -> Service:
         return self.d.services[state["surge"]["service"]]
 
-    def _context(self, state, tier: str | None = None) -> CaseContext:
+    def _context(self, state, tier: str | None = None, agent: str | None = None) -> CaseContext:
         proposal = state.get("proposal") or {}
         numbers = set(proposal.get("duplicate_ticket_numbers", []))
         return CaseContext(
@@ -69,10 +72,32 @@ class Nodes:
             ticket_numbers=numbers,
             approvals=[ApprovalRecord.model_validate(a) for a in state.get("approvals", [])],
             parent=state.get("parent"),
+            agent=agent,
         )
 
     def _log(self, state, action: str, detail: dict, actor: str = "sentinel") -> None:
         self.d.audit.append(state["case_id"], actor, action, detail)
+
+    def _title(self, state) -> str:
+        return f"{self._service(state).name}, {(state['surge']['location'] or 'all sites').title()}"
+
+    def _say(self, state, said: list[dict], agent: str, text: str) -> None:
+        """Post an agent's finding to the war room, unless it repeats that agent's last one."""
+        text = mask(text, self.d.policy.sanitise)[:600]
+        room = [*state.get("war_room", []), *said]
+        if next((m["text"] for m in reversed(room) if m["agent"] == agent), None) == text:
+            return
+        said.append({"at": self.d.clock.now().isoformat(), "agent": agent, "text": text})
+        self._log(state, "war_room", {"agent": agent, "text": text}, actor=agent)
+        if not self.d.gateway.engine.can("notify.war_room", "observe", "sentinel", False).allowed:
+            return
+        try:
+            self.d.notifier.post_war_room(state["case_id"], self._title(state), agent, text)
+        except OSError as error:  # the war room is informational; never stop the case for it
+            self._log(state, "notification_failed", {"error": mask(str(error), self.d.policy.sanitise)})
+
+    def _room(self, state, said: list[dict]) -> dict:
+        return {"war_room": [*state.get("war_room", []), *said]} if said else {}
 
     def _view(self, state) -> dict:
         assessment = state.get("assessment") or {}
@@ -116,7 +141,8 @@ class Nodes:
             "Notify the resolver group by email and Teams",
         ]
         if state.get("proposed_tier") == "major":
-            steps.append(f"Set the IVR banner on queues: {', '.join(proposal['queues'])}")
+            steps.append(f"Set the IVR banner on queues {', '.join(proposal['queues'])}: "
+                         f"\"{proposal['ivr_banner_text']}\" (drafted by Comms)")
         return steps
 
     def _notify(self, state, kind: str, key: str, links: dict[str, str] | None = None,
@@ -146,6 +172,13 @@ class Nodes:
         subject, body = render_message(kind, {**self._view(state), "failure": failure}, urls)
         self.d.notifier.send_email(email_to, subject, body)
         self.d.notifier.post_teams(channel, {"title": subject, "note": AI_LABEL, "links": urls})
+        if kind in ("approval_request", "reminder", "failure"):
+            view = self._view(state)
+            lines = [view["hypothesis"], *[f"• {step}" for step in view["actions"]]]
+            if failure:
+                lines = [f"Failed step: {failure['step']}. {failure['error']}"]
+            self.d.notifier.send_approval(state["case_id"], subject, mask(
+                "\n".join(lines), self.d.policy.sanitise), urls, self._title(state))
         self._log(state, "notification", {"key": key, "kind": kind, "to": email_to,
                                           "channel": channel, "subject": subject})
 
@@ -188,29 +221,99 @@ class Nodes:
     # ---- investigation
 
     async def enrich(self, state: SentinelState) -> dict:
+        """The investigators work in parallel, each with only its own tools; then the Skeptic."""
         surge, service = self._surge(state), self._service(state)
-        reads = [
-            ("observability", "get_active_alerts", {"service": surge.service}),
-            ("observability", "get_recent_changes", {"service": surge.service, "hours": 24}),
-            ("observability", "get_m365_service_health", {}),
-            ("observability", "get_endpoint_health", {"location": surge.location}),
-            *[("probes", "run_probe", {"target_id": t}) for t in service.probe_targets],
-        ]
-        results = await self.d.gateway.call_many(reads, self._context(state))
-        errors = [f"{server}.{tool}: {result}"[:300]
-                  for (server, tool, _), result in zip(reads, results, strict=True)
-                  if isinstance(result, Exception)]
-        raw = {
-            key: result if isinstance(result, Exception) else result["items"]
-            for key, result in zip(
-                ("alerts", "changes", "m365_health", "endpoint_health"), results[:4], strict=True)
+        said: list[dict] = []
+        if not state.get("war_room"):
+            channels = " and ".join("IVR calls" if c == "ivr" else c for c in surge.channels)
+            self._say(state, said, "detector", (
+                f"Surge in {self._title(state)}: {surge.observed} contacts in 5 minutes against "
+                f"{surge.expected_mean} expected (z = {surge.z_score}), on {channels}. "
+                f"Opening a case and calling the team."))
+        teams = {
+            "network": [
+                ("observability", "get_active_alerts", {"service": surge.service}),
+                ("observability", "get_endpoint_health", {"location": surge.location}),
+                *[("probes", "run_probe", {"target_id": t}) for t in service.probe_targets],
+            ],
+            "change": [("observability", "get_recent_changes", {"service": surge.service, "hours": 24})],
+            "vendor": [("observability", "get_m365_service_health", {})],
+            "skeptic": [("observability", "get_planned_events", {"service": surge.service})],
         }
-        probes = [r for r in results[4:] if not isinstance(r, Exception)]
-        raw["probes"] = probes if probes else ToolError("no probe result")
-        evidence = apply_weights(build_evidence(raw, surge, self.d.clock.now()), self.d.policy)
+        outcomes = await asyncio.gather(*(
+            self.d.gateway.call_many(reads, self._context(state, agent=agent))
+            for agent, reads in teams.items()))
+        results = dict(zip(teams, outcomes, strict=True))
+        errors = [f"{agent}: {server}.{tool}: {result}"[:300]
+                  for agent, reads in teams.items()
+                  for (server, tool, _), result in zip(reads, results[agent], strict=True)
+                  if isinstance(result, Exception)]
+
+        def items(result):
+            return result if isinstance(result, Exception) else result["items"]
+
+        network = results["network"]
+        probes = [r for r in network[2:] if not isinstance(r, Exception)]
+        raw = {
+            "alerts": items(network[0]), "endpoint_health": items(network[1]),
+            "probes": probes if probes else ToolError("no probe result"),
+            "changes": items(results["change"][0]), "m365_health": items(results["vendor"][0]),
+        }
+        now = self.d.clock.now()
+        evidence = apply_weights(build_evidence(raw, surge, now), self.d.policy)
+        self._report_investigators(state, said, raw)
+
+        planned = items(results["skeptic"][0])
+        found = skeptic_agent.skeptic_verdict(
+            surge, evidence, [] if isinstance(planned, Exception) else planned, now)
+        previous = state.get("skeptic") or {}
+        if (previous.get("verdict"), previous.get("reasons")) == (found.verdict, found.reasons):
+            found = skeptic_agent.SkepticFinding.model_validate(previous)  # nothing new to argue
+        else:
+            found = await asyncio.to_thread(
+                skeptic_agent.argue, found, surge, self.d.policy, self.d.settings, self.d.audit,
+                state["case_id"], self.d.llm_client)
+        self._say(state, said, "skeptic", found.argument)
+        evidence.append(Evidence(source="skeptic", supports_outage=False, weight=0, detail=(
+            f"{found.verdict}: " + "; ".join(found.reasons))[:300]))
+
         titles = sanitise_titles(self.d.titles_for(surge.candidate_ticket_numbers), self.d.policy)
         return {"evidence": [e.model_dump() for e in evidence], "titles": titles,
+                "skeptic": found.model_dump(), **self._room(state, said),
                 "errors": sorted(set(state.get("errors", []) + errors))}
+
+    def _report_investigators(self, state, said: list[dict], raw: dict) -> None:
+        def unavailable(value) -> bool:
+            return isinstance(value, Exception)
+
+        if unavailable(raw["probes"]) and unavailable(raw["alerts"]):
+            self._say(state, said, "network", "Could not reach probes or monitoring. Error recorded.")
+        else:
+            parts = []
+            if not unavailable(raw["probes"]):
+                parts += [f"Probe {p['target_id']} {'FAILED' if p['status'] == 'fail' else 'ok'} "
+                          f"({p['latency_ms']} ms)" for p in raw["probes"]]
+            if not unavailable(raw["alerts"]):
+                alerts = [a for a in raw["alerts"] if a.get("service") == state["surge"]["service"]]
+                parts.append("; ".join(f"Alert {a['id']}: {a['summary']}" for a in alerts)
+                             or "No active alert")
+            if not unavailable(raw["endpoint_health"]) and raw["endpoint_health"]:
+                parts.append(f"Endpoints {raw['endpoint_health'][0]['healthy_percent']}% healthy")
+            self._say(state, said, "network", ". ".join(parts) + ".")
+        if unavailable(raw["changes"]):
+            self._say(state, said, "change", "Could not read the change calendar. Error recorded.")
+        else:
+            changes = [f"{c['id']} at {c['at'][11:16]}: {c['summary']}" for c in raw["changes"]
+                       if c.get("service") == state["surge"]["service"]]
+            self._say(state, said, "change", ("Recent change found: " + "; ".join(changes)
+                                              if changes else "No change on this service in 24 h."))
+        if unavailable(raw["m365_health"]):
+            self._say(state, said, "vendor", "Could not read vendor health. Error recorded.")
+        else:
+            incidents = [f"{h['id']}: {h['summary']}" for h in raw["m365_health"]
+                         if h.get("service") == state["surge"]["service"]]
+            self._say(state, said, "vendor", ("Vendor reports " + "; ".join(incidents)
+                                              if incidents else "No vendor incident reported."))
 
     async def assess(self, state: SentinelState) -> dict:
         surge = self._surge(state)
@@ -221,17 +324,35 @@ class Nodes:
             return {}  # nothing new: do not ask the model again
         result = await asyncio.to_thread(
             assess, surge, evidence, state["titles"], self._service(state), self.d.policy,
-            self.d.settings, self.d.audit, state["case_id"], self.d.llm_client)
+            self.d.settings, self.d.audit, state["case_id"], self.d.llm_client,
+            state.get("skeptic"))
         return {"assessment": result.model_dump()}
 
     async def decide_tier(self, state: SentinelState) -> dict:
+        """Commander: code sets the tier from the score; the Skeptic can only lower it."""
         assessment = Assessment.model_validate(state["assessment"])
-        tier = decide_tier(
+        scored = decide_tier(
             assessment.evidence_score, state["surge"]["corroborated"], self.d.policy)
+        skeptic = (state.get("skeptic") or {}).get("verdict")
+        tier = "observe" if skeptic == "benign" and not state.get("proposed_tier") else scored
         if tier != state.get("tier"):
             self._log(state, "tier_decision", {"tier": tier, "score": assessment.evidence_score,
-                                               "signals": assessment.fired_signals})
-        return {"tier": tier}
+                                               "signals": assessment.fired_signals,
+                                               "skeptic": skeptic, "capped": tier != scored})
+        said: list[dict] = []
+        verdict = {"concede": "the Skeptic concedes", "doubt": "the Skeptic has doubts",
+                   "benign": "the Skeptic's explanation holds"}.get(skeptic, "")
+        if tier == "observe" and scored != "observe":
+            text = (f"Evidence score {assessment.evidence_score}/100 would be {scored}, but "
+                    f"{verdict}. Decision: observe only. Logged, nobody paged.")
+        else:
+            text = (f"Evidence score {assessment.evidence_score}/100 and {verdict}. Decision: "
+                    f"{tier.upper()}. {assessment.hypothesis} "
+                    f"(assessed by {assessment.assessment_source}).")
+            if tier != "observe":
+                text += " Proposing actions; a human must approve."
+        self._say(state, said, "commander", text)
+        return {"tier": tier, **self._room(state, said)}
 
     def after_tier(self, state: SentinelState) -> str:
         proposed = state.get("proposed_tier")
@@ -240,7 +361,7 @@ class Nodes:
         return "propose" if RANK[state["tier"]] > RANK[proposed] else "approval_gate"
 
     async def log_only(self, state: SentinelState) -> dict:
-        self._log(state, "observed", {"reason": "score below the assisted tier"})
+        self._log(state, "observed", {"reason": "below the assisted tier or explained by the Skeptic"})
         return {"status": "observed", "closed_at": self.d.clock.now().isoformat()}
 
     async def propose(self, state: SentinelState) -> dict:
@@ -250,6 +371,13 @@ class Nodes:
         assessment = state["assessment"]
         where = (surge.location or "all sites").title()
         major = tier == "major"
+        draft, source = await asyncio.to_thread(
+            comms_agent.draft_comms, service, surge.location, assessment["hypothesis"],
+            self.d.policy, self.d.settings, self.d.audit, state["case_id"], self.d.llm_client)
+        said: list[dict] = []
+        self._say(state, said, "comms", (
+            f"Draft IVR banner: \"{draft.banner}\" Draft user update: \"{draft.status_update}\" "
+            f"Nothing is sent until a human approves."))
         proposal = ProposedIncident(
             short_description=f"{service.name} disruption in {where}",
             description=(f"{AI_LABEL}\n{assessment['hypothesis']}\n"
@@ -260,11 +388,12 @@ class Nodes:
             priority=self.d.policy.priorities[tier],
             resolver_group=service.resolver_group,
             duplicate_ticket_numbers=surge.candidate_ticket_numbers,
-            ivr_banner_text=service.banner_template.format(location=where) if major else "",
+            ivr_banner_text=draft.banner if major else "",
             queues=service.ivr_queues if major else [],
         ).model_dump()
         proposal["listed_at"] = self.d.clock.now().isoformat()
-        extra = {"proposal": proposal, "proposed_tier": tier, "escalation_level": level}
+        extra = {"proposal": proposal, "proposed_tier": tier, "escalation_level": level,
+                 "comms": {**draft.model_dump(), "source": source}, **self._room(state, said)}
         self._log({**state, **extra}, "proposal", {
             "tier": tier, "level": level, "priority": proposal["priority"],
             "duplicates": len(proposal["duplicate_ticket_numbers"])})
@@ -328,7 +457,18 @@ class Nodes:
     # ---- actions
 
     async def execute_actions(self, state: SentinelState) -> dict:
-        proposal, ctx = state["proposal"], self._context(state)
+        update = await self._execute(state)
+        said: list[dict] = []
+        approver = state["approvals"][-1]["approver"]
+        if update.get("status") == "failed":
+            self._say(state, said, "executor", f"Stopped: {update['errors'][-1]}. A human has been told.")
+        else:
+            done = update["actions"][len(state.get("actions", [])):]
+            self._say(state, said, "executor", f"Approved by {approver}. Done: {'; '.join(done)}.")
+        return {**update, **self._room(state, said)}
+
+    async def _execute(self, state: SentinelState) -> dict:
+        proposal, ctx = state["proposal"], self._context(state, agent="executor")
         done: list[str] = []
         parent, banner_set, step = state.get("parent"), False, "create_major_incident"
         gateway = self.d.gateway
@@ -370,7 +510,7 @@ class Nodes:
     async def check_recovery(self, state: SentinelState) -> dict:
         service = self._service(state)
         reads = [("probes", "run_probe", {"target_id": t}) for t in service.probe_targets]
-        results = await self.d.gateway.call_many(reads, self._context(state))
+        results = await self.d.gateway.call_many(reads, self._context(state, agent="network"))
         probes_ok = all(not isinstance(r, Exception) and r["status"] == "ok" for r in results)
         elevated = self.d.elevated(state["surge"]["service"], state["surge"]["location"])
         healthy = probes_ok and not elevated
@@ -378,7 +518,12 @@ class Nodes:
         check = {"at": self.d.clock.now().isoformat(), "healthy": healthy,
                  "probes_ok": probes_ok, "volume_elevated": elevated}
         self._log(state, "recovery_check", check)
-        return {"healthy_streak": streak,
+        said: list[dict] = []
+        needed = self.d.policy.recovery.healthy_checks_required
+        self._say(state, said, "network", (
+            f"Recovery check: probes {'ok' if probes_ok else 'failing'}, volume "
+            f"{'still high' if elevated else 'back to normal'}. Healthy {streak}/{needed}."))
+        return {"healthy_streak": streak, **self._room(state, said),
                 "recovery_checks": [*state.get("recovery_checks", []), check]}
 
     def after_check(self, state: SentinelState) -> str:
@@ -392,7 +537,17 @@ class Nodes:
         return {"status": "monitoring", "healthy_streak": 0}
 
     async def close_out(self, state: SentinelState) -> dict:
-        proposal, ctx, gateway = state["proposal"], self._context(state), self.d.gateway
+        update = await self._close(state)
+        said: list[dict] = []
+        done = update["actions"][len(state.get("actions", [])):]
+        self._say(state, said, "executor", (
+            f"Stopped: {update['errors'][-1]}" if update.get("status") == "failed"
+            else f"Recovery confirmed by {state['approvals'][-1]['approver']}. Done: {'; '.join(done)}."))
+        return {**update, **self._room(state, said)}
+
+    async def _close(self, state: SentinelState) -> dict:
+        proposal, gateway = state["proposal"], self.d.gateway
+        ctx = self._context(state, agent="executor")
         done: list[str] = []
         step = "clear_ivr_banner"
         try:
@@ -418,8 +573,16 @@ class Nodes:
 
     async def postmortem(self, state: SentinelState) -> dict:
         draft = draft_postmortem(state, self.d.audit.read(state["case_id"]))
+        story = await asyncio.to_thread(
+            scribe_agent.narrative, draft, self.d.policy, self.d.settings, self.d.audit,
+            state["case_id"], self.d.llm_client)
+        if story:
+            draft = draft.replace("\n## Impact", f"\n## Narrative (Scribe agent)\n{story}\n\n## Impact", 1)
         self._log(state, "postmortem_drafted", {"characters": len(draft)})
-        return {"postmortem_draft": draft}
+        said: list[dict] = []
+        self._say(state, said, "scribe", "Blameless postmortem draft is ready for human review"
+                  + (" (narrative by Claude)." if story else " (template)."))
+        return {"postmortem_draft": draft, **self._room(state, said)}
 
     async def open_resolve_gate(self, state: SentinelState) -> dict:
         return self._open_gate(state, "resolve", "awaiting_resolution", {})

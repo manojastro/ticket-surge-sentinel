@@ -12,6 +12,16 @@ def build_server(data_dir: Path) -> MCPServer:
     server = MCPServer("observability", log_level="WARNING")
 
     @server.tool()
+    def get_planned_events(service: str | None = None) -> dict[str, Any]:
+        """Planned work and known events (maintenance, password expiry batches) active now."""
+        now = store.now()
+        return {"items": [
+            e for e in store.json("planned_events.json", [])
+            if datetime.fromisoformat(e["starts_at"]) <= now < datetime.fromisoformat(e["ends_at"])
+            and (service is None or e["service"] == service)
+        ]}
+
+    @server.tool()
     def get_active_alerts(service: str | None = None) -> dict[str, Any]:
         """Alerts active now."""
         return {"items": store.active("alerts.json", service)}

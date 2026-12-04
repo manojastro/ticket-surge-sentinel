@@ -63,8 +63,8 @@
  {
   "scenario": "password_expiry_wave",
   "case_count": 1,
-  "tier": "assisted",
-  "first_proposal_at_min": 5,
+  "tier": "observe",
+  "first_proposal_at_min": null,
   "major_at_min": null,
   "declared_at_min": null,
   "lead_time_min": null,

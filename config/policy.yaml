@@ -77,6 +77,7 @@ allow_list:
     - probes.run_probe
     - contact_center.get_call_volume
     - contact_center.get_top_intents
+    - observability.get_planned_events
   write_requires_approval:
     - servicenow.create_major_incident
     - servicenow.link_tickets
@@ -91,6 +92,34 @@ allow_list:
     - notify.reminder
     - notify.expiry
     - notify.failure
+    - notify.war_room
+# Each agent may call only these tools (least privilege). Commander, Comms and Scribe have none:
+# they write text from findings. Writes belong to the executor, and still need human approval.
+agents:
+  detector:
+    - servicenow.list_recent_tickets
+    - contact_center.get_call_volume
+  network:
+    - probes.run_probe
+    - observability.get_active_alerts
+    - observability.get_endpoint_health
+  change:
+    - observability.get_recent_changes
+  vendor:
+    - observability.get_m365_service_health
+  skeptic:
+    - observability.get_planned_events
+    - contact_center.get_top_intents
+  commander: []
+  comms: []
+  scribe: []
+  executor:
+    - servicenow.create_major_incident
+    - servicenow.link_tickets
+    - servicenow.add_work_note
+    - servicenow.close_linked_tickets
+    - contact_center.set_ivr_banner
+    - contact_center.clear_ivr_banner
 never:
   - "delete or modify tickets not linked to this case"
   - "run probes against targets not in services.yaml"

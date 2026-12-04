@@ -91,14 +91,15 @@ def solution_summary(path: Path, status: str) -> Path:
            "has not measured how often this happens in a real estate; that is the first step with "
            "real history."),
         _p("Solution", "Heading2"),
-        _p("Sentinel treats ticket and call volume as an early warning signal. Statistics detect an "
-           "abnormal surge against a seasonal baseline. The agent gathers alerts, synthetic probe "
-           "results, recent changes and vendor health through allow-listed MCP tools, scores the "
-           "evidence, and asks an assessor for a hypothesis: Claude on Amazon Bedrock when "
-           "enabled, built-in rules in this replay. A human approves before anything is "
-           "written. It then opens one parent incident, links duplicates, notifies the resolver "
-           "team, sets an IVR banner, watches recovery, asks a human to confirm, closes linked "
-           "tickets and drafts a blameless postmortem for a human to accept."),
+        _p("Sentinel treats ticket and call volume as an early warning signal and works each surge "
+           "with a team of nine agents in a shared war room, shown on the dashboard and posted to "
+           "a Slack thread. A Detector spots the surge with statistics. Network, Change and Vendor "
+           "investigators check in parallel through MCP tools, each allowed only its own tools. A "
+           "Skeptic argues it is not an outage, so planned events do not page anyone. A Commander "
+           "weighs the findings, Comms drafts the IVR banner and user update, an Executor acts "
+           "only after a human approves, and a Scribe drafts the blameless postmortem. Claude on "
+           "Amazon Bedrock writes the Commander, Skeptic, Comms and Scribe text when enabled; "
+           "built-in rules in this replay."),
         Spacer(1, 2 * mm),
         _table([
             ["User", "Inputs", "Outputs"],
@@ -112,7 +113,9 @@ def solution_summary(path: Path, status: str) -> Path:
            "returns schema-checked JSON, and its confidence is capped by the evidence score. If it "
            "is unavailable, built-in rules take over and the screen says so."),
         _p("Governance", "Heading2"),
-        _p("Allow-listed tools through one gateway; writes need a recorded human approval for that "
+        _p("Allow-listed tools through one gateway, which also checks each agent's own tool list "
+           "(only the Executor can write); the Skeptic can lower a tier but never raise one; "
+           "writes need a recorded human approval for that "
            "step; signed, expiring, single-use approval links that apply only on confirmation; "
            "idempotent writes with no silent retry; masked ticket text; hash-chained audit log; "
            "policy file validated at startup. Entra ID sign-in for approvers is planned for "
@@ -224,10 +227,11 @@ def architecture(path: Path, live: bool) -> Path:
     arrow(74, 173, 92, 168)
     arrow(74, 148, 92, 158)
 
-    box(92, 82, 100, 50, "local", "LangGraph workflow (checkpointed)",
-        "enrich > assess > decide tier > propose", "HUMAN GATE 1: approve",
-        "execute > monitor recovery", "HUMAN GATE 2: recovery", "close out > postmortem draft",
-        "HUMAN GATE 3: resolve")
+    box(92, 82, 100, 50, "local", "Agent team on LangGraph (checkpointed)",
+        "Network | Change | Vendor investigators (parallel)", "Skeptic > Commander > Comms",
+        "HUMAN GATE 1: approve > Executor acts", "monitor recovery > HUMAN GATE 2",
+        "Executor closes > Scribe drafts postmortem", "HUMAN GATE 3: resolve",
+        "war room: dashboard + Slack thread")
     arrow(125, 148, 125, 132, "surge signal")
 
     label = "AWS: live call verified" if live else "AWS: integrated, live call not yet verified"
@@ -248,7 +252,8 @@ def architecture(path: Path, live: bool) -> Path:
 
     box(12, 100, 62, 22, "local", "Audit log", "append-only, hash chained")
     arrow(92, 108, 74, 111)
-    box(12, 70, 62, 22, "sim", "Email and Teams", "mock outbox files")
+    box(12, 70, 62, 22, "local", "Slack war room", "agent thread + approval links",
+        "(email and Teams: mock outbox)")
     arrow(92, 90, 74, 82)
 
     box(236, 18, 49, 52, "planned", "Planned on AWS", "not built:", "ECS on Fargate",

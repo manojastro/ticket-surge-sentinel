@@ -32,6 +32,7 @@ class CaseContext:
     ticket_numbers: set[str] = field(default_factory=set)
     approvals: list[ApprovalRecord] = field(default_factory=list)
     parent: str | None = None
+    agent: str | None = None  # the calling agent; its own tool list applies
 
     def approved(self, gate: str) -> bool:
         return any(a.gate == gate and a.decision == "approved" for a in self.approvals)
@@ -54,9 +55,13 @@ class Gateway:
         gate = "recovery" if action in RECOVERY_GATED else "propose"
         decision = self.engine.can(action, ctx.tier, "sentinel", ctx.approved(gate))
         reason = None if decision.allowed else decision.reason
+        if not reason and ctx.agent is not None:
+            permission = self.engine.agent_can(ctx.agent, action)
+            reason = None if permission.allowed else permission.reason
         reason = reason or self._scope_violation(action, args, ctx)
         if reason:
-            self._log(ctx, "tool_blocked", {"tool": action, "args": args, "reason": reason})
+            self._log(ctx, "tool_blocked",
+                      {"tool": action, "agent": ctx.agent, "args": args, "reason": reason})
             raise ToolBlocked(f"{action}: {reason}")
         if write:
             args = {**args, "idempotency_key": f"{ctx.case_id}:{key or action}"}
@@ -71,13 +76,13 @@ class Gateway:
                     await asyncio.sleep(self.backoff_s * attempt)
                     continue
                 message = "timed out" if timed_out else str(error)
-                self._log(ctx, "tool_error", {"tool": action, "args": args, "write": write,
-                                              "attempts": attempt, "error": message})
+                self._log(ctx, "tool_error", {"tool": action, "agent": ctx.agent, "args": args,
+                                              "write": write, "attempts": attempt, "error": message})
                 kind = ToolTimeout if timed_out else ToolError
                 raise kind(f"{action}: {message}") from error
             summary = {"count": len(result["items"])} if "items" in result else result
-            self._log(ctx, "tool_call",
-                      {"tool": action, "args": args, "write": write, "result": summary})
+            self._log(ctx, "tool_call", {"tool": action, "agent": ctx.agent, "args": args,
+                                         "write": write, "result": summary})
             return result
         raise AssertionError("unreachable")
 

@@ -30,3 +30,6 @@ class SentinelState(TypedDict, total=False):
     postmortem_draft: str | None
     closed_at: str | None
     errors: list[str]
+    war_room: list[dict]  # agent messages: at, agent, text (masked)
+    skeptic: dict | None
+    comms: dict | None

@@ -26,3 +26,10 @@ class MockOutbox:
     def post_teams(self, channel: str, card: dict) -> None:
         self._write("teams", {"channel": channel, "card": card})
         print(f"[outbox] teams {channel}: {card.get('title', '')}")
+
+    def post_war_room(self, case_id: str, title: str, agent: str, text: str) -> None:
+        self._write("war_room", {"case_id": case_id, "title": title, "agent": agent, "text": text})
+        print(f"[war room] {agent}: {text[:100]}")
+
+    def send_approval(self, *args, **kwargs) -> None:
+        return None  # the email copy is already in the outbox

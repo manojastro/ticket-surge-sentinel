@@ -29,33 +29,56 @@ def build_client(settings: Settings):
     )
 
 
-def _ask(client, model: str, prompt: str) -> LlmAssessment:
-    """One request, retried once if the output does not match the schema."""
+def ask_json(client, model: str, system: str, prompt: str, schema: dict, model_cls):
+    """One tool-less request with a JSON schema, retried once if the output does not validate."""
     for attempt in (1, 2):
         response = client.beta.messages.create(
             model=model,
             max_tokens=MAX_TOKENS,
-            system=SYSTEM,
+            system=system,
             messages=[{"role": "user", "content": prompt}],
-            output_config={"format": {"type": "json_schema", "schema": SCHEMA}},
+            output_config={"format": {"type": "json_schema", "schema": schema}},
         )
         if response.stop_reason in ("refusal", "max_tokens"):
             raise RuntimeError(f"model stopped: {response.stop_reason}")
         text = "".join(block.text for block in response.content if block.type == "text")
         try:
-            return LlmAssessment.model_validate_json(text)
+            return model_cls.model_validate_json(text)
         except ValidationError:
             if attempt == 2:
                 raise
     raise AssertionError("unreachable")
 
 
+def ask_or_none(settings: Settings, client, system: str, prompt: str, schema: dict, model_cls,
+                audit: AuditLog, case_id: str, agent: str, policy: Policy):
+    """Ask Claude for an agent; on any failure log it and return None so rules take over."""
+    if settings.llm != "bedrock":
+        return None
+    audit.append(case_id, agent, "llm_request", {"model": settings.anthropic_model})
+    try:
+        return ask_json(client or build_client(settings), settings.anthropic_model, system,
+                        prompt, schema, model_cls)
+    except Exception as error:  # the case must keep running on rules
+        reason = mask(f"{type(error).__name__}: {error}", policy.sanitise)[:300]
+        audit.append(case_id, agent, "llm_fallback", {"reason": reason})
+        return None
+
+
+def _ask(client, model: str, prompt: str) -> LlmAssessment:
+    return ask_json(client, model, SYSTEM, prompt, SCHEMA, LlmAssessment)
+
+
 def _rules(surge: SurgeSignal, service: Service, score: int, fired: list[str],
-           policy: Policy) -> LlmAssessment:
+           policy: Policy, skeptic: dict | None = None) -> LlmAssessment:
     tier = decide_tier(score, surge.corroborated, policy)
     where = (surge.location or "all sites").title()
     hypothesis = (f"Probable {service.name} outage affecting {where}" if tier != "observe"
                   else f"Elevated {service.name} volume in {where}, outage not supported")
+    if skeptic and skeptic.get("verdict") == "benign":
+        tier = "observe"
+        hypothesis = (f"Expected {service.name} volume in {where}: {skeptic['reasons'][0]}. "
+                      "No outage evidence")
     return LlmAssessment(
         hypothesis=hypothesis,
         affected_service=service.key,
@@ -68,7 +91,7 @@ def _rules(surge: SurgeSignal, service: Service, score: int, fired: list[str],
 
 def assess(surge: SurgeSignal, evidence: list[Evidence], titles: list[str], service: Service,
            policy: Policy, settings: Settings, audit: AuditLog, case_id: str,
-           client=None) -> Assessment:
+           client=None, skeptic: dict | None = None) -> Assessment:
     score, fired = score_evidence(surge, evidence, policy)
     result, source = None, "rules"
     if settings.llm == "bedrock":
@@ -83,7 +106,7 @@ def assess(surge: SurgeSignal, evidence: list[Evidence], titles: list[str], serv
         except Exception as error:  # any failure must leave the case running on rules
             reason = mask(f"{type(error).__name__}: {error}", policy.sanitise)[:300]
             audit.append(case_id, "sentinel", "llm_fallback", {"reason": reason})
-    result = result or _rules(surge, service, score, fired, policy)
+    result = result or _rules(surge, service, score, fired, policy, skeptic)
     assessment = Assessment(
         **{**result.model_dump(), "affected_service": service.key},
         evidence_score=score,

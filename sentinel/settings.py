@@ -3,7 +3,7 @@
 import os
 import secrets
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,7 +19,7 @@ class Settings:
     mode: str
     llm: str
     base_url: str
-    approval_secret: str
+    approval_secret: str = field(repr=False)
     anthropic_model: str
     aws_region: str | None
     aws_profile: str | None
@@ -27,6 +27,9 @@ class Settings:
     db_path: Path
     audit_path: Path
     outbox_dir: Path
+    slack_bot_token: str | None = field(default=None, repr=False)
+    slack_channel: str | None = None
+    slack_webhook_url: str | None = field(default=None, repr=False)
 
 
 def _read_dotenv(path: Path) -> dict[str, str]:
@@ -69,6 +72,10 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         raise PolicyError("SENTINEL_LLM must be 'rules' or 'bedrock'.")
     if llm == "bedrock" and not region:
         raise PolicyError("SENTINEL_LLM=bedrock needs AWS_REGION.")
+    slack_token = env.get("SLACK_BOT_TOKEN") or None
+    slack_channel = env.get("SLACK_CHANNEL_ID") or None
+    if slack_token and not slack_channel:
+        raise PolicyError("SLACK_BOT_TOKEN needs SLACK_CHANNEL_ID.")
     db_path = path("DB_PATH", "data/sentinel.db")
     secret = env.get("APPROVAL_SECRET") or ""
     if secret in ("", "change-me"):  # never sign with a published default
@@ -85,4 +92,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         db_path=db_path,
         audit_path=path("AUDIT_PATH", "data/audit.jsonl"),
         outbox_dir=path("OUTBOX_DIR", "outbox"),
+        slack_bot_token=slack_token,
+        slack_channel=slack_channel,
+        slack_webhook_url=env.get("SLACK_WEBHOOK_URL") or None,
     )

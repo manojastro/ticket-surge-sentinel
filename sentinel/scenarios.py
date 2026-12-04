@@ -18,7 +18,7 @@ SCENARIO_NAMES = (
     "vpn_outage", "m365_mail_outage", "monday_morning_normal", "password_expiry_wave",
     "localised_network_blip", "prompt_injection_ticket",
 )
-RUNTIME_FILES = ("writes.json", "banner.json", "clock.json")
+RUNTIME_FILES = ("writes.json", "banner.json", "clock.json", "slack_threads.json")
 
 
 class Signal(BaseModel):
@@ -31,6 +31,13 @@ class ProbeFailure(BaseModel):
     model_config = ConfigDict(extra="forbid")
     target: str
     fail_from_min: int
+
+
+class Window(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    from_min: int
+    until_min: int
+    summary: str
 
 
 class Scenario(BaseModel):
@@ -47,6 +54,7 @@ class Scenario(BaseModel):
     probes: list[ProbeFailure] = []
     changes: list[Signal] = []
     vendor_health: list[Signal] = []
+    planned_events: list[Window] = []
     actual_mi_at_min: int | None = None
     expected_tiers: list[str] = []
     recover_at_min: int | None = None
@@ -134,6 +142,12 @@ def materialise(scenario: Scenario, base_dir: Path, runtime_dir: Path) -> None:
         p.target: [{"from": at(p.fail_from_min).isoformat(), "to": recovered}] for p in scenario.probes
     }
     (runtime_dir / "probes.json").write_text(json.dumps(failures), encoding="utf-8")
+    (runtime_dir / "planned_events.json").write_text(json.dumps([
+        {"id": f"PLN-9{i:03d}", "service": scenario.service, "location": None,
+         "starts_at": at(w.from_min).isoformat(), "ends_at": at(w.until_min).isoformat(),
+         "summary": w.summary}
+        for i, w in enumerate(scenario.planned_events)
+    ], indent=1), encoding="utf-8")
     (runtime_dir / "clock.json").write_text(
         json.dumps({"now": scenario.t0.isoformat()}), encoding="utf-8"
     )

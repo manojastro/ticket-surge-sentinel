@@ -49,6 +49,18 @@
   textarea { width:100%; min-height:220px; font:14px Consolas,monospace; }
   svg { width:100%; height:210px; display:block; }
   #error { color:#ffd0d0; font-weight:600; }
+  .room { max-height:420px; overflow:auto; }
+  .msg { display:grid; grid-template-columns:52px 190px 1fr; gap:10px; padding:7px 0;
+         border-top:1px solid var(--line); align-items:start; }
+  .msg:first-child { border-top:0; }
+  .msg time { color:var(--muted); font-size:14px; padding-top:3px; }
+  .who { font-weight:700; font-size:15px; padding:2px 10px; border-radius:6px; color:#fff;
+         text-align:center; }
+  .a-detector{background:#5b6b7a} .a-network{background:#1d5fa7} .a-change{background:#6b46c1}
+  .a-vendor{background:#0f7c8c} .a-skeptic{background:#b7791f} .a-commander{background:#12263a}
+  .a-comms{background:#9c2f6b} .a-executor{background:#1e7a46} .a-scribe{background:#555}
+  .team li { margin-bottom:6px; font-size:15px; } .team b { display:block; }
+  .team small { color:var(--muted); }
 </style>
 </head>
 <body>
@@ -66,6 +78,7 @@
   <aside>
     <div class="card"><h2>Cases</h2><div id="cases"></div></div>
     <div class="card"><h2>IVR banner</h2><div id="banner">Off</div></div>
+    <div class="card"><h2>Agent team and tool permissions</h2><ul class="team" id="team"></ul></div>
   </aside>
   <section>
     <div id="lead"></div>
@@ -74,7 +87,7 @@
 </main>
 <script>
 "use strict";
-let selected = null, busy = false, lastDetail = "";
+let selected = null, busy = false, lastDetail = "", AGENTS = {};
 const $ = id => document.getElementById(id);
 
 // All dynamic text goes through textContent, so ticket text can never become markup.
@@ -197,7 +210,12 @@ function detail(c) {
     el("td", {text: JSON.stringify(e.detail).slice(0, 240)})));
   const audit = card("Audit trail (newest first, hash chained)",
     el("div", {class: "scroll"}, el("table", {}, ...rows)));
-  return [gatePanel(c), el("div", {class: "row"}, summary, evidence),
+  const room = card("Agent war room (also posted to Slack when configured)",
+    el("div", {class: "room"}, ...(c.war_room || []).map(m => el("div", {class: "msg"},
+      el("time", {text: time(m.at)}),
+      el("span", {class: "who a-" + m.agent, text: (AGENTS[m.agent] || [m.agent])[0]}),
+      el("span", {text: m.text})))));
+  return [gatePanel(c), room, el("div", {class: "row"}, summary, evidence),
     card("Tickets and calls per 5 minutes", chart(c.series)),
     el("div", {class: "row"}, actions, done), errors, post_mortem, titles, audit].filter(Boolean);
 }
@@ -207,10 +225,13 @@ async function refresh() {
   const data = await api("/cases");
   const pick = $("scenario");
   if (!pick.options.length) pick.append(...data.scenarios.map(n => el("option", {text: n})));
-  $("mode").textContent = `Mock data · assessor: ${data.llm}`;
+  $("mode").textContent = `Mock data · agents: ${data.llm === "bedrock" ? "Claude on Bedrock" : "rules"} · Slack: ${data.slack ? "on" : "off"}`;
   if (data.warning) $("error").textContent = data.warning;
   $("clock").textContent = data.now ? `Demo clock ${data.now.slice(0, 10)} ${time(data.now)} IST` : "No scenario loaded";
   $("banner").textContent = Object.values(data.banner)[0] || "Off";
+  AGENTS = data.agents || {};
+  if (!$("team").children.length) $("team").replaceChildren(...Object.entries(AGENTS).map(([key, [name, job, tools]]) =>
+    el("li", {}, el("b", {text: name}), el("small", {text: `${job}. Tools: ${tools.length ? tools.join(", ") : "none"}`}))));
   if (!data.cases.some(c => c.case_id === selected)) selected = data.cases.at(-1)?.case_id ?? null;
   $("cases").replaceChildren(...(data.cases.length ? data.cases.map(c => el("div", {
     class: "case" + (c.case_id === selected ? " on" : ""),

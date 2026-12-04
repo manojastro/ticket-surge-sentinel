@@ -137,7 +137,7 @@ async def test_mail_outage_escalates_to_major(make_env):
 
 
 async def test_assisted_approval_sets_no_banner(make_env):
-    env = await make_env("password_expiry_wave")
+    env = await make_env("localised_network_blip")  # the password wave is now stopped by the Skeptic
     case = await pending(env)
     assert case["tier"] == "assisted"
     await decide(env, case, approver="sdl-01")

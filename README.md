@@ -37,6 +37,44 @@ exists. After setup, the demo needs no network and no credentials.
 | `bedrock-check` | One live Bedrock assessment (needs AWS sign-in) |
 | `submission` | Builds the submission PDFs |
 
+## The agent team
+
+Nine agents work each case in a shared **war room** (dashboard panel, and a Slack thread when
+configured). Each holds only its own tools, set in `config/policy.yaml` and enforced by the gateway.
+
+| Agent | Tools | Job |
+|---|---|---|
+| Detector | list tickets, call volume | Spots the surge with statistics and opens a case |
+| Network investigator | probes, alerts, endpoint health | Is the service reachable? |
+| Change investigator | recent changes | Did something change? |
+| Vendor investigator | Microsoft 365 / vendor health | Is a vendor reporting trouble? |
+| Skeptic | planned events, top IVR intents | Argues it is **not** an outage |
+| Commander | none | Weighs every finding; writes the incident brief (Claude) |
+| Comms | none | Drafts the IVR banner and user update (Claude) |
+| Executor | write tools | Carries out actions, only after a human approves |
+| Scribe | none | Drafts the blameless postmortem (Claude) |
+
+- The three investigators run in parallel. Claude never calls tools: agents gather facts with their
+  own tools, and Claude reasons over them.
+- **The Skeptic can stop a false alarm.** A planned event that explains the surge, with no failed
+  probe, alert or vendor incident, keeps the case at observe: logged, nobody paged. That rule is
+  code; Claude only writes the Skeptic's argument. The Skeptic can never raise a tier.
+- Comms' banner is shown word for word in the approval request; nothing reaches callers before a
+  human approves it.
+- With `SENTINEL_LLM=rules` every agent still works, using templates instead of Claude.
+
+### Slack
+
+Set in `.env` (never commit it):
+
+| Setting | Effect |
+|---|---|
+| `SLACK_BOT_TOKEN` + `SLACK_CHANNEL_ID` | One thread per case; agent messages and approval requests in it (needs the `chat:write` scope, bot invited to the channel) |
+| `SLACK_WEBHOOK_URL` | Same messages, without threads |
+
+Approval buttons in Slack open the dashboard's confirmation page; nothing happens until the
+approver confirms there. Slack failures are recorded and never stop a case.
+
 ## Architecture
 
 ```
