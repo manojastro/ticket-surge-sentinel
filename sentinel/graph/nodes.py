@@ -84,7 +84,7 @@ class Nodes:
 
     def _say(self, state, said: list[dict], agent: str, text: str) -> None:
         """Post an agent's finding to the war room, unless it repeats that agent's last one."""
-        text = mask(text, self.d.policy.sanitise)[:600]
+        text = mask(text, self.d.policy.sanitise)[:900]
         room = [*state.get("war_room", []), *said]
         if next((m["text"] for m in reversed(room) if m["agent"] == agent), None) == text:
             return

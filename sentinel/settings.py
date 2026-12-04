@@ -30,6 +30,7 @@ class Settings:
     slack_bot_token: str | None = field(default=None, repr=False)
     slack_channel: str | None = None
     slack_webhook_url: str | None = field(default=None, repr=False)
+    bedrock_api_key: str | None = field(default=None, repr=False)
 
 
 def _read_dotenv(path: Path) -> dict[str, str]:
@@ -95,4 +96,5 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         slack_bot_token=slack_token,
         slack_channel=slack_channel,
         slack_webhook_url=env.get("SLACK_WEBHOOK_URL") or None,
+        bedrock_api_key=env.get("AWS_BEARER_TOKEN_BEDROCK") or None,
     )

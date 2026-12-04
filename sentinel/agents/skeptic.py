@@ -17,7 +17,8 @@ If the facts leave no benign explanation, say so plainly. You have no tools. \
 Return only a JSON object matching the schema."""
 SCHEMA = {
     "type": "object", "additionalProperties": False,
-    "properties": {"argument": {"type": "string", "description": "At most 3 sentences."}},
+    "properties": {"argument": {"type": "string",
+                                "description": "At most 2 sentences, under 330 characters."}},
     "required": ["argument"],
 }
 

@@ -15,7 +15,10 @@ minutes before their scripted declarations; no non-outage reached major; the Ske
 password wave at observe; no write before approval. War room, KPI strip, service board and stepper
 checked in the browser at 1920x1080 with the rules assessor. Later that day the VPN scenario was
 posted to a live Slack channel: one thread with the agent messages and an approval request with
-Approve and Reject buttons (the buttons were not clicked). Not yet run against Amazon Bedrock.
+Approve and Reject buttons (the buttons were not clicked). Amazon Bedrock (Claude Opus 5.5,
+us-east-1) was then verified live with a Bedrock API key: `bedrock-check` returned source=bedrock, and
+on the VPN scenario the assessment, Skeptic and Comms text came from Claude with no fallback
+(score 70, major). The replay figures above were produced with the rules assessor.
 
 | # | Criterion | Result | Evidence and gaps |
 |---|---|---|---|

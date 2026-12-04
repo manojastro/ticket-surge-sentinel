@@ -140,6 +140,8 @@ tickets (ServiceNow, mock)   IVR calls (Genesys, mock)
    credentials). Never put keys in the repository.
 2. Copy `.env.example` to `.env` and set `SENTINEL_LLM=bedrock`, `AWS_REGION` and, if needed,
    `AWS_PROFILE` and `ANTHROPIC_MODEL` (default `anthropic.claude-opus-5-5`).
+   A short-term Bedrock API key in `AWS_BEARER_TOKEN_BEDROCK` also works; on Windows
+   `scripts/use_bedrock.ps1` saves it from the clipboard, tests it and restarts the demo.
 3. Run `python scripts/tasks.py bedrock-check`. It should print `source=bedrock`. Calls are billed
    to that account.
 

@@ -215,3 +215,11 @@ def test_planned_events_are_injected(tmp_path, base_data):
     materialise(scenario, base_data, tmp_path)
     [event] = json.loads((tmp_path / "planned_events.json").read_text())
     assert datetime.fromisoformat(event["starts_at"]) < scenario.t0.astimezone(IST)
+
+
+def test_long_model_text_is_cut_at_a_sentence(policy):
+    from sentinel.agents.cleaning import clean
+
+    text = "Probes are failing at 0.5 percent. Volume is far above usual. " + "More words " * 40
+    assert clean(text, policy, 80) == "Probes are failing at 0.5 percent. Volume is far above usual."
+    assert clean("word " * 40, policy, 30).endswith("…")

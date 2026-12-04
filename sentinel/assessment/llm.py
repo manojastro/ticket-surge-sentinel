@@ -16,13 +16,14 @@ MAX_TOKENS = 16000
 
 
 def build_client(settings: Settings):
-    """Bedrock client using the standard AWS credential chain."""
+    """Bedrock client: a Bedrock API key if set, else the standard AWS credential chain."""
     from anthropic import AnthropicBedrockMantle
     from anthropic.lib.middleware import BetaRefusalFallbackMiddleware
 
     return AnthropicBedrockMantle(
         aws_region=settings.aws_region,
-        aws_profile=settings.aws_profile,
+        api_key=settings.bedrock_api_key,
+        aws_profile=None if settings.bedrock_api_key else settings.aws_profile,
         timeout=TIMEOUT_S,
         max_retries=0,
         middleware=[BetaRefusalFallbackMiddleware([{"model": FALLBACK_MODEL}])],
@@ -37,7 +38,8 @@ def ask_json(client, model: str, system: str, prompt: str, schema: dict, model_c
             max_tokens=MAX_TOKENS,
             system=system,
             messages=[{"role": "user", "content": prompt}],
-            output_config={"format": {"type": "json_schema", "schema": schema}},
+            output_config={"effort": "low",  # short drafts; keeps the live demo responsive
+                           "format": {"type": "json_schema", "schema": schema}},
         )
         if response.stop_reason in ("refusal", "max_tokens"):
             raise RuntimeError(f"model stopped: {response.stop_reason}")

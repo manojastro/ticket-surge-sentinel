@@ -12,8 +12,10 @@ time, no links, no names. You have no tools. Return only a JSON object matching 
 SCHEMA = {
     "type": "object", "additionalProperties": False,
     "properties": {
-        "banner": {"type": "string", "description": "IVR message, one or two sentences."},
-        "status_update": {"type": "string", "description": "Chat update, at most 3 sentences."},
+        "banner": {"type": "string",
+                   "description": "IVR message, one or two sentences, under 180 characters."},
+        "status_update": {"type": "string",
+                          "description": "Chat update, at most 3 sentences, under 330 characters."},
     },
     "required": ["banner", "status_update"],
 }

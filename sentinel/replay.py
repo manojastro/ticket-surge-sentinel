@@ -53,7 +53,8 @@ async def replay(name: str, work_dir: Path, base_dir: Path | None = None,
     if llm == "bedrock":
         live = load_settings()
         settings = replace(settings, llm="bedrock", aws_region=live.aws_region,
-                           aws_profile=live.aws_profile, anthropic_model=live.anthropic_model)
+                           aws_profile=live.aws_profile, anthropic_model=live.anthropic_model,
+                           bedrock_api_key=live.bedrock_api_key)
     materialise(scenario, base_dir, settings.data_dir)
     service = await CaseService.create(settings, McpMemoryTransport(settings.data_dir))
     try:

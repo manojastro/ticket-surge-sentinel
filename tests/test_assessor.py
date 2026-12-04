@@ -108,3 +108,11 @@ def test_model_cannot_redirect_the_service(run, bedrock):
 def test_client_has_timeout_and_no_silent_retries(bedrock):
     client = llm.build_client(replace(bedrock, aws_profile=None))
     assert client.max_retries == 0 and client.timeout == llm.TIMEOUT_S
+
+
+def test_bedrock_api_key_is_used_and_never_shown():
+    settings = load_settings({"SENTINEL_LLM": "bedrock", "AWS_REGION": "us-east-1",
+                              "AWS_PROFILE": "ignored-when-a-key-is-set",
+                              "AWS_BEARER_TOKEN_BEDROCK": "test-key-123"})
+    assert "test-key-123" not in repr(settings)
+    assert llm.build_client(settings).api_key == "test-key-123"

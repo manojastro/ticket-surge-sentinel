@@ -7,6 +7,10 @@ File name: `<registrant>_<employee id>_mvpvideo.mp4`.
 
 ## Before recording
 
+Bedrock is verified: record with `SENTINEL_LLM=bedrock` and skip every "Rules version" line.
+The first +5 min takes about 25 seconds while Claude writes; keep narrating or cut it in editing.
+Never show a terminal window or `.env`: they can contain keys.
+
 1. Close mail, chat and notifications. Show no keys, `.env`, AWS console or personal data.
 2. `python scripts/tasks.py demo`, open http://localhost:8000/incidents, browser full screen,
    zoom 100% on a 1920x1080 display.
