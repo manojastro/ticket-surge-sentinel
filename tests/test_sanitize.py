@@ -11,6 +11,11 @@ def test_masks_names_but_keeps_products(policy):
     assert mask("Outlook Web is down", policy.sanitise) == "Outlook Web is down"
 
 
+def test_service_names_are_not_masked_as_people(policy):
+    text = "Surge in Shared Drives (File Server) and HR Portal and Citrix Virtual Desktop"
+    assert mask(text, policy.sanitise) == text
+
+
 def test_timestamps_and_ticket_numbers_survive(policy):
     text = "INC0000123 since 2026-10-27T10:00:00+05:30"
     assert mask(text, policy.sanitise) == text

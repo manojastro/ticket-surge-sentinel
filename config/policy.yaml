@@ -18,6 +18,8 @@ evidence_weights:
   failed_probe: 20
   recent_change: 10
   vendor_health: 10
+  app_errors: 20
+  server_health: 20
 tiers:
   observe: { min_score: 0, max_score: 39 }
   assisted: { min_score: 40, max_score: 69 }
@@ -64,7 +66,10 @@ sanitise:
   keep_phrases: [Outlook, Web, Global, Protect, Microsoft, Teams, Office, Service, Desk, Since, Monday, Not,
                  Cannot, Unable, Password, Email, Network, Printer, Remote, Access, Calling, Sign, Major,
                  Incident, Ticket, Surge, Sentinel, Chennai, Bengaluru, Pune, Hyderabad, Shared, Mailbox,
-                 Mail, Print, Account, Locked, "No", Vendor]
+                 Mail, Print, Account, Locked, "No", Vendor, File, Server, Drives, Portal, Citrix,
+                 Virtual, Desktop, Application, Investigator, Change, Skeptic, Commander, Comms,
+                 Executor, Scribe, Detector, Recovery, Evidence, Decision, Draft, Probe, Planned,
+                 Quarterly, Routine, Release]
 allow_list:
   read:
     - servicenow.list_recent_tickets
@@ -78,6 +83,8 @@ allow_list:
     - contact_center.get_call_volume
     - contact_center.get_top_intents
     - observability.get_planned_events
+    - observability.get_app_health
+    - observability.get_server_health
   write_requires_approval:
     - servicenow.create_major_incident
     - servicenow.link_tickets
@@ -107,6 +114,10 @@ agents:
     - observability.get_recent_changes
   vendor:
     - observability.get_m365_service_health
+  application:
+    - observability.get_app_health
+  server:
+    - observability.get_server_health
   skeptic:
     - observability.get_planned_events
     - contact_center.get_top_intents

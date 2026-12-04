@@ -9,7 +9,7 @@ from sentinel.agents.cleaning import clean
 from sentinel.assessment.llm import ask_or_none
 from sentinel.models import Evidence, SurgeSignal
 
-HARD_EVIDENCE = {"probes", "alerts", "m365_health"}
+HARD_EVIDENCE = {"probes", "alerts", "m365_health", "app_health", "server_health"}
 
 SYSTEM = """You are the Skeptic on an IT incident team. Your job is to argue that a surge of \
 tickets and calls is NOT a real outage, using only the facts given. Be specific and short. \

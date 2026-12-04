@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
@@ -39,6 +40,8 @@ class EvidenceWeights(Strict):
     failed_probe: int
     recent_change: int
     vendor_health: int
+    app_errors: int
+    server_health: int
 
 
 class TierRange(Strict):
@@ -124,6 +127,8 @@ class Policy(Strict):
 class Service(Strict):
     key: str
     name: str
+    category: Literal["network", "application", "server", "saas", "identity", "collaboration",
+                      "end_user"]
     resolver_group: str
     email: str
     teams_channel: str

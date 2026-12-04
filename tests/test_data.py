@@ -23,7 +23,7 @@ def test_no_real_looking_pii(base_data):
 
 
 def test_all_scenarios_load():
-    assert len(SCENARIO_NAMES) == 6
+    assert len(SCENARIO_NAMES) == 8
     for name in SCENARIO_NAMES:
         assert load_scenario(name).t0.minute % 5 == 0
 
@@ -50,4 +50,5 @@ def test_no_stray_change_for_non_vpn_scenarios(tmp_path, base_data):
             if c["service"] == scenario.service
             and (scenario.t0 - timedelta(hours=24)).isoformat() <= c["at"]
         ]
-        assert bool(recent) == (name in ("vpn_outage", "prompt_injection_ticket")), name
+        with_change = ("vpn_outage", "prompt_injection_ticket", "hr_portal_app_outage")
+        assert bool(recent) == (name in with_change), name

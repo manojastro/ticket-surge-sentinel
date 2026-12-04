@@ -12,6 +12,7 @@ from datetime import timedelta
 
 from langgraph.types import interrupt
 
+from sentinel.agents import CATEGORY_LABEL, DISPATCH, classify, label
 from sentinel.agents import comms as comms_agent
 from sentinel.agents import scribe as scribe_agent
 from sentinel.agents import skeptic as skeptic_agent
@@ -230,7 +231,13 @@ class Nodes:
                 f"Surge in {self._title(state)}: {surge.observed} contacts in 5 minutes against "
                 f"{surge.expected_mean} expected (z = {surge.z_score}), on {channels}. "
                 f"Opening a case and calling the team."))
-        teams = {
+        dispatched = DISPATCH[service.category]
+        if not state.get("war_room") or not any(m["agent"] == "commander" for m in state["war_room"]):
+            names = ", ".join(label(a) for a in dispatched)
+            self._say(state, said, "commander", (
+                f"{CATEGORY_LABEL[service.category]} service. Dispatching {names} in parallel, "
+                f"and the Skeptic to look for a harmless explanation."))
+        reads_for = {
             "network": [
                 ("observability", "get_active_alerts", {"service": surge.service}),
                 ("observability", "get_endpoint_health", {"location": surge.location}),
@@ -238,8 +245,11 @@ class Nodes:
             ],
             "change": [("observability", "get_recent_changes", {"service": surge.service, "hours": 24})],
             "vendor": [("observability", "get_m365_service_health", {})],
+            "application": [("observability", "get_app_health", {"service": surge.service})],
+            "server": [("observability", "get_server_health", {"service": surge.service})],
             "skeptic": [("observability", "get_planned_events", {"service": surge.service})],
         }
+        teams = {agent: reads_for[agent] for agent in [*dispatched, "skeptic"]}
         outcomes = await asyncio.gather(*(
             self.d.gateway.call_many(reads, self._context(state, agent=agent))
             for agent, reads in teams.items()))
@@ -257,8 +267,12 @@ class Nodes:
         raw = {
             "alerts": items(network[0]), "endpoint_health": items(network[1]),
             "probes": probes if probes else ToolError("no probe result"),
-            "changes": items(results["change"][0]), "m365_health": items(results["vendor"][0]),
+            "changes": items(results["change"][0]),
         }
+        for agent, key in (("vendor", "m365_health"), ("application", "app_health"),
+                           ("server", "server_health")):
+            if agent in results:
+                raw[key] = items(results[agent][0])
         now = self.d.clock.now()
         evidence = apply_weights(build_evidence(raw, surge, now), self.d.policy)
         self._report_investigators(state, said, raw)
@@ -307,13 +321,33 @@ class Nodes:
                        if c.get("service") == state["surge"]["service"]]
             self._say(state, said, "change", ("Recent change found: " + "; ".join(changes)
                                               if changes else "No change on this service in 24 h."))
-        if unavailable(raw["m365_health"]):
+        service = state["surge"]["service"]
+        if "m365_health" not in raw:
+            pass
+        elif unavailable(raw["m365_health"]):
             self._say(state, said, "vendor", "Could not read vendor health. Error recorded.")
         else:
             incidents = [f"{h['id']}: {h['summary']}" for h in raw["m365_health"]
-                         if h.get("service") == state["surge"]["service"]]
+                         if h.get("service") == service]
             self._say(state, said, "vendor", ("Vendor reports " + "; ".join(incidents)
                                               if incidents else "No vendor incident reported."))
+        if "app_health" in raw:
+            if unavailable(raw["app_health"]):
+                self._say(state, said, "application", "Could not read application monitoring.")
+            else:
+                issues = [f"{a['id']}: error rate {a['error_rate_pct']:g}%, p95 latency "
+                          f"{a['p95_ms']} ms. {a['summary']}"
+                          for a in raw["app_health"] if a.get("service") == service]
+                self._say(state, said, "application", ("; ".join(issues) if issues else
+                          "Application error rate and latency are normal."))
+        if "server_health" in raw:
+            if unavailable(raw["server_health"]):
+                self._say(state, said, "server", "Could not read server monitoring.")
+            else:
+                issues = [f"{s['id']} on host {s['host']}: {s['summary']}"
+                          for s in raw["server_health"] if s.get("service") == service]
+                self._say(state, said, "server", ("; ".join(issues) if issues else
+                          "All hosts behind this service are up; CPU and disk normal."))
 
     async def assess(self, state: SentinelState) -> dict:
         surge = self._surge(state)
@@ -340,19 +374,20 @@ class Nodes:
                                                "signals": assessment.fired_signals,
                                                "skeptic": skeptic, "capped": tier != scored})
         said: list[dict] = []
+        kind = classify(self._service(state).category, assessment.fired_signals)
         verdict = {"concede": "the Skeptic concedes", "doubt": "the Skeptic has doubts",
                    "benign": "the Skeptic's explanation holds"}.get(skeptic, "")
         if tier == "observe" and scored != "observe":
             text = (f"Evidence score {assessment.evidence_score}/100 would be {scored}, but "
                     f"{verdict}. Decision: observe only. Logged, nobody paged.")
         else:
-            text = (f"Evidence score {assessment.evidence_score}/100 and {verdict}. Decision: "
-                    f"{tier.upper()}. {assessment.hypothesis} "
+            text = (f"{kind} incident. Evidence score {assessment.evidence_score}/100 and {verdict}. "
+                    f"Decision: {tier.upper()}. {assessment.hypothesis} "
                     f"(assessed by {assessment.assessment_source}).")
             if tier != "observe":
                 text += " Proposing actions; a human must approve."
         self._say(state, said, "commander", text)
-        return {"tier": tier, **self._room(state, said)}
+        return {"tier": tier, "incident_type": kind, **self._room(state, said)}
 
     def after_tier(self, state: SentinelState) -> str:
         proposed = state.get("proposed_tier")

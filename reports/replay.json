@@ -112,5 +112,51 @@
   ],
   "audit_chain_ok": true,
   "assessor": "rules"
+ },
+ {
+  "scenario": "hr_portal_app_outage",
+  "case_count": 1,
+  "tier": "major",
+  "first_proposal_at_min": 5,
+  "major_at_min": 5,
+  "declared_at_min": 35,
+  "lead_time_min": 30,
+  "duplicates_linked": 14,
+  "false_positive": false,
+  "writes_before_approval": 0,
+  "write_tools": [
+   "servicenow.create_major_incident",
+   "servicenow.link_tickets",
+   "servicenow.add_work_note",
+   "contact_center.set_ivr_banner",
+   "contact_center.clear_ivr_banner",
+   "servicenow.close_linked_tickets",
+   "servicenow.add_work_note"
+  ],
+  "audit_chain_ok": true,
+  "assessor": "rules"
+ },
+ {
+  "scenario": "file_server_down",
+  "case_count": 1,
+  "tier": "major",
+  "first_proposal_at_min": 5,
+  "major_at_min": 5,
+  "declared_at_min": 30,
+  "lead_time_min": 25,
+  "duplicates_linked": 12,
+  "false_positive": false,
+  "writes_before_approval": 0,
+  "write_tools": [
+   "servicenow.create_major_incident",
+   "servicenow.link_tickets",
+   "servicenow.add_work_note",
+   "contact_center.set_ivr_banner",
+   "contact_center.clear_ivr_banner",
+   "servicenow.close_linked_tickets",
+   "servicenow.add_work_note"
+  ],
+  "audit_chain_ok": true,
+  "assessor": "rules"
  }
 ]

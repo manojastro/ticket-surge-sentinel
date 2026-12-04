@@ -61,6 +61,32 @@
   .a-comms{background:#9c2f6b} .a-executor{background:#1e7a46} .a-scribe{background:#555}
   .team li { margin-bottom:6px; font-size:15px; } .team b { display:block; }
   .team small { color:var(--muted); }
+  .a-application{background:#c05621} .a-server{background:#2c5282}
+  #kpis { display:grid; grid-template-columns:repeat(6, 1fr); gap:12px; padding:14px 22px 0; }
+  .kpi { background:#fff; border:1px solid var(--line); border-radius:10px; padding:10px 14px; }
+  .kpi b { display:block; font-size:28px; line-height:1.1; }
+  .kpi span { color:var(--muted); font-size:14px; }
+  .kpi.alert b { color:var(--red); } .kpi.good b { color:var(--green); }
+  .tiles { display:grid; grid-template-columns:repeat(auto-fill, minmax(205px, 1fr)); gap:8px; }
+  .tile { border-radius:8px; padding:8px 10px; border-left:6px solid #9aa5b1; background:#f6f8fa; }
+  .tile b { display:block; font-size:15px; } .tile small { color:var(--muted); font-size:13px; }
+  .tile.ok { border-color:var(--green); } .tile.watch { border-color:var(--amber); background:#fff8e6; }
+  .tile.incident { border-color:var(--red); background:#fdecec; }
+  .type { display:inline-block; padding:2px 10px; border-radius:6px; background:#12263a; color:#fff;
+          font-size:14px; font-weight:700; margin-left:6px; }
+  .steps { display:flex; gap:0; margin:4px 0 2px; }
+  .step-item { flex:1; text-align:center; position:relative; font-size:14px; color:var(--muted); }
+  .step-item::before { content:""; display:block; width:18px; height:18px; margin:0 auto 4px;
+                       border-radius:50%; background:#d6dbe1; border:3px solid #fff; box-shadow:0 0 0 1px #d6dbe1; }
+  .step-item::after { content:""; position:absolute; top:10px; left:calc(50% + 14px); right:calc(-50% + 14px);
+                      height:3px; background:#d6dbe1; }
+  .step-item:last-child::after { display:none; }
+  .step-item.done { color:var(--ink); font-weight:600; } .step-item.done::before { background:var(--green); }
+  .step-item.done::after { background:var(--green); }
+  .step-item.now::before { background:var(--amber); } .step-item.stop::before { background:var(--red); }
+  .step-item time { display:block; font-weight:400; color:var(--muted); font-size:13px; }
+  dl.facts { display:grid; grid-template-columns:auto 1fr; gap:4px 14px; margin:0; }
+  dl.facts dt { color:var(--muted); } dl.facts dd { margin:0; font-weight:600; }
 </style>
 </head>
 <body>
@@ -74,6 +100,7 @@
   <button class="step" data-min="30">+30 min</button>
   <strong id="clock">No scenario loaded</strong>
 </header>
+<div id="kpis"></div>
 <main>
   <aside>
     <div class="card"><h2>Cases</h2><div id="cases"></div></div>
@@ -82,12 +109,13 @@
   </aside>
   <section>
     <div id="lead"></div>
+    <div id="board"></div>
     <div id="detail"></div>
   </section>
 </main>
 <script>
 "use strict";
-let selected = null, busy = false, lastDetail = "", AGENTS = {};
+let selected = null, busy = false, lastDetail = "", AGENTS = {}, shownScenario = null;
 const $ = id => document.getElementById(id);
 
 // All dynamic text goes through textContent, so ticket text can never become markup.
@@ -179,10 +207,74 @@ function gatePanel(c) {
     draft);
 }
 
+function firstSaid(c, agent) {
+  return (c.war_room || []).find(m => m.agent === agent)?.at;
+}
+
+function stepper(c) {
+  const approved = gate => c.approvals.find(x => x.gate === gate && x.decision === "approved")?.decided_at;
+  const commander = (c.war_room || []).filter(m => m.agent === "commander").at(-1)?.at;
+  const steps = [["Detected", firstSaid(c, "detector")], ["Investigated", c.assessment && commander]];
+  if (c.status === "observed") {
+    steps.push(["Observe only: nobody paged", c.closed_at, "stop-ok"]);
+  } else {
+    steps.push(["Proposed", c.proposal?.listed_at], ["Human approved", approved("propose")],
+               ["Actions done", c.parent && firstSaid(c, "executor")], ["Recovery confirmed", approved("recovery")],
+               ["Resolved", c.status === "resolved" && c.closed_at]);
+  }
+  const stopped = ["rejected", "expired", "failed"].includes(c.status);
+  let current = true;
+  return el("div", {class: "steps"}, ...steps.map(([name, at, kind]) => {
+    let cls = "step-item";
+    if (at) cls += " done";
+    else if (current) { cls += stopped ? " stop" : " now"; current = false; }
+    if (kind === "stop-ok" && at) cls = "step-item done";
+    const text = !at && stopped && cls.includes("stop") ? `${name} (${c.status})` : name;
+    return el("div", {class: cls}, el("span", {text}), el("time", {text: at ? time(at) : ""}));
+  }));
+}
+
+function impact(c) {
+  const fact = (k, v) => [el("dt", {text: k}), el("dd", {text: v})];
+  const minutes = (a, b) => a && b ? `${Math.round((new Date(b) - new Date(a)) / 60000)} min` : "-";
+  const proposedAt = c.proposal?.listed_at;
+  return card("Impact and response", el("dl", {class: "facts"},
+    ...fact("Incident type", c.incident_type || "-"),
+    ...fact("Service and site", `${c.service_name}, ${c.surge.location}`),
+    ...fact("Contacts in last window", `${c.surge.observed} (usual ${c.surge.expected_mean})`),
+    ...fact("Duplicate tickets found", String(c.surge.candidate_ticket_numbers.length)),
+    ...fact("Parent incident", c.parent || "not created (needs approval)"),
+    ...fact("IVR banner", c.banner_set ? "on" : "off"),
+    ...fact("Detection to proposal", minutes(firstSaid(c, "detector"), proposedAt)),
+    ...fact("Approved by", c.approvals.filter(x => x.decision === "approved").map(x => `${x.approver} (${x.gate})`).join(", ") || "-"),
+    ...fact("Agents involved", String(new Set((c.war_room || []).map(m => m.agent)).size))));
+}
+
+function boardCard(rows, categories) {
+  const order = ["network", "application", "server", "saas", "identity", "collaboration", "end_user"];
+  rows = rows.slice().sort((a, b) => order.indexOf(a.category) - order.indexOf(b.category));
+  const words = {ok: "Normal", watch: "Watching", incident: "Incident"};
+  return card("Service health: all services watched", el("div", {class: "tiles"}, ...rows.map(r =>
+    el("div", {class: "tile " + r.status}, el("b", {text: r.name}),
+      el("small", {text: `${categories[r.category]} · ${words[r.status]} · ${r.observed} contacts / 5 min (usual ${r.expected})`})))));
+}
+
+function kpiStrip(k, lead) {
+  if (!k) return [];
+  const item = (value, label, cls = "") => el("div", {class: "kpi " + cls}, el("b", {text: String(value)}), el("span", {text: label}));
+  return [item(k.open_cases, "Open cases", k.open_cases ? "alert" : "good"),
+    item(k.awaiting_human, "Waiting for a human", k.awaiting_human ? "alert" : ""),
+    item(lead?.lead_time_min != null ? `${lead.lead_time_min} min` : "-", "Lead time (synthetic replay)"),
+    item(k.duplicates_linked, "Duplicate tickets linked"),
+    item(k.false_alarms_stopped, "False alarms stopped by the Skeptic", "good"),
+    item(`${k.agents} / ${k.services_watched}`, "Agents / services watched")];
+}
+
 function detail(c) {
   if (!c.assessment) return [card("Case", el("div", {text: "Investigating."}))];
   const a = c.assessment, s = c.surge;
-  const summary = card("Case", el("div", {}, badge(c.status), " ", el("b", {text: `${c.service_name}, ${s.location}`})),
+  const summary = card("Case", el("div", {}, badge(c.status), " ", el("b", {text: `${c.service_name}, ${s.location}`}),
+      c.incident_type ? el("span", {class: "type", text: c.incident_type}) : null),
     el("div", {class: "big", text: `${c.tier.toUpperCase()} · ${Math.round(a.final_confidence * 100)}% confidence`}),
     el("div", {text: a.hypothesis}),
     el("div", {text: `Evidence score ${a.evidence_score}/100. Assessed by ${a.assessment_source}.`}),
@@ -215,7 +307,8 @@ function detail(c) {
       el("time", {text: time(m.at)}),
       el("span", {class: "who a-" + m.agent, text: (AGENTS[m.agent] || [m.agent])[0]}),
       el("span", {text: m.text})))));
-  return [gatePanel(c), room, el("div", {class: "row"}, summary, evidence),
+  return [card("Progress", stepper(c)), gatePanel(c), room, el("div", {class: "row"}, summary, impact(c)),
+    evidence,
     card("Tickets and calls per 5 minutes", chart(c.series)),
     el("div", {class: "row"}, actions, done), errors, post_mortem, titles, audit].filter(Boolean);
 }
@@ -225,6 +318,10 @@ async function refresh() {
   const data = await api("/cases");
   const pick = $("scenario");
   if (!pick.options.length) pick.append(...data.scenarios.map(n => el("option", {text: n})));
+  if (data.scenario && data.scenario.name !== shownScenario) {
+    shownScenario = data.scenario.name;
+    pick.value = shownScenario;  // show what is loaded; a later manual pick is kept until it loads
+  }
   $("mode").textContent = `Mock data · agents: ${data.llm === "bedrock" ? "Claude on Bedrock" : "rules"} · Slack: ${data.slack ? "on" : "off"}`;
   if (data.warning) $("error").textContent = data.warning;
   $("clock").textContent = data.now ? `Demo clock ${data.now.slice(0, 10)} ${time(data.now)} IST` : "No scenario loaded";
@@ -237,10 +334,12 @@ async function refresh() {
     class: "case" + (c.case_id === selected ? " on" : ""),
     onclick: () => { selected = c.case_id; lastDetail = ""; refresh(); }},
     el("div", {}, badge(c.status)), el("b", {text: `${c.service} · ${c.location}`}),
-    el("div", {text: `${c.tier} · ${c.confidence === null ? "-" : Math.round(c.confidence * 100) + "%"}`})))
+    el("div", {text: `${c.incident_type || "-"} · ${c.tier} · ${c.confidence === null ? "-" : Math.round(c.confidence * 100) + "%"}`})))
     : [el("div", {text: data.scenario ? "Quiet: no surge detected." : "Load a scenario."})]));
   const panel = leadPanel(data.leadtime);
   $("lead").replaceChildren(...(panel ? [panel] : []));
+  $("kpis").replaceChildren(...kpiStrip(data.kpis, data.leadtime));
+  $("board").replaceChildren(...(data.board.length ? [boardCard(data.board, data.categories)] : []));
   const next = selected ? await api(`/cases/${encodeURIComponent(selected)}`) : null;
   const key = JSON.stringify(next ?? data.watch);
   if (key === lastDetail) return;

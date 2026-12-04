@@ -29,7 +29,8 @@ def test_scenario_reaches_an_expected_tier_without_early_writes(results, name):
     assert result.audit_chain_ok
 
 
-@pytest.mark.parametrize("name", ["vpn_outage", "m365_mail_outage"])
+@pytest.mark.parametrize("name", ["vpn_outage", "m365_mail_outage", "hr_portal_app_outage",
+                                  "file_server_down"])
 def test_outages_are_proposed_before_the_declaration(results, name):
     assert results[name].lead_time_min > 0
     assert results[name].duplicates_linked > 0

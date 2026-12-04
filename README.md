@@ -39,22 +39,42 @@ exists. After setup, the demo needs no network and no credentials.
 
 ## The agent team
 
-Nine agents work each case in a shared **war room** (dashboard panel, and a Slack thread when
+Eleven agents work each case in a shared **war room** (dashboard panel, and a Slack thread when
 configured). Each holds only its own tools, set in `config/policy.yaml` and enforced by the gateway.
 
 | Agent | Tools | Job |
 |---|---|---|
 | Detector | list tickets, call volume | Spots the surge with statistics and opens a case |
+| Commander | none | Dispatches investigators by service type, weighs findings, writes the brief (Claude) |
 | Network investigator | probes, alerts, endpoint health | Is the service reachable? |
-| Change investigator | recent changes | Did something change? |
+| Change investigator | recent changes and releases | Did something change? |
+| Application investigator | application error rate and latency | Is the application failing? |
+| Server investigator | host, disk and service health | Is a server behind it down? |
 | Vendor investigator | Microsoft 365 / vendor health | Is a vendor reporting trouble? |
 | Skeptic | planned events, top IVR intents | Argues it is **not** an outage |
-| Commander | none | Weighs every finding; writes the incident brief (Claude) |
 | Comms | none | Drafts the IVR banner and user update (Claude) |
 | Executor | write tools | Carries out actions, only after a human approves |
 | Scribe | none | Drafts the blameless postmortem (Claude) |
 
-- The three investigators run in parallel. Claude never calls tools: agents gather facts with their
+### Every kind of incident
+
+The catalogue covers 11 services in 7 categories, and the Commander sends the right investigators:
+
+| Category | Services | Investigators sent |
+|---|---|---|
+| Network | VPN, office network, Wi-Fi | Network, Change |
+| Application | SAP, HR Portal | Network, Change, Application, Server |
+| Server | Shared drives (file server), Citrix | Network, Change, Server |
+| SaaS vendor | Microsoft 365 Mail | Network, Change, Vendor |
+| Identity and access | Password and sign-in | Network, Change, Vendor |
+| Collaboration | Teams Calling | Network, Change, Vendor |
+| End-user devices | Printing | Network, Change, Server |
+
+Each case gets an incident type from the evidence (a failing server makes it a Server incident even
+for an application service). The dashboard shows KPIs, a live health board of all services, a
+progress stepper per case, an impact panel and the war room.
+
+- The investigators run in parallel. Claude never calls tools: agents gather facts with their
   own tools, and Claude reasons over them.
 - **The Skeptic can stop a false alarm.** A planned event that explains the surge, with no failed
   probe, alert or vendor incident, keeps the case at observe: logged, nobody paged. That rule is

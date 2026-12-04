@@ -67,7 +67,9 @@ def solution_summary(path: Path, status: str) -> Path:
              "monday_morning_normal": "Normal Monday rush",
              "password_expiry_wave": "Password expiry wave",
              "localised_network_blip": "Short network blip",
-             "prompt_injection_ticket": "VPN outage with hostile ticket text"}
+             "prompt_injection_ticket": "VPN outage with hostile ticket text",
+             "hr_portal_app_outage": "HR Portal application outage",
+             "file_server_down": "File server down"}
     results = [["Replayed scenario", "Highest tier", "Major proposal", "Scripted declaration",
                 "Lead (min)"]]
     for r in rows:
@@ -92,11 +94,15 @@ def solution_summary(path: Path, status: str) -> Path:
            "real history."),
         _p("Solution", "Heading2"),
         _p("Sentinel treats ticket and call volume as an early warning signal and works each surge "
-           "with a team of nine agents in a shared war room, shown on the dashboard and posted to "
-           "a Slack thread. A Detector spots the surge with statistics. Network, Change and Vendor "
-           "investigators check in parallel through MCP tools, each allowed only its own tools. A "
-           "Skeptic argues it is not an outage, so planned events do not page anyone. A Commander "
-           "weighs the findings, Comms drafts the IVR banner and user update, an Executor acts "
+           "with a team of eleven agents in a shared war room, shown on the dashboard and posted to "
+           "a Slack thread. It covers network, application, server, SaaS, identity, collaboration "
+           "and end-user incidents. A Detector spots the surge with statistics. A Commander "
+           "dispatches the right investigators for the service type: Network, Change, "
+           "Application, Server or Vendor, in parallel through MCP tools, each allowed only its "
+           "own tools. A "
+           "Skeptic argues it is not an outage, so planned events do not page anyone. The Commander "
+           "weighs the findings and labels the incident type, Comms drafts the IVR banner and "
+           "user update, an Executor acts "
            "only after a human approves, and a Scribe drafts the blameless postmortem. Claude on "
            "Amazon Bedrock writes the Commander, Skeptic, Comms and Scribe text when enabled; "
            "built-in rules in this replay."),
@@ -124,8 +130,9 @@ def solution_summary(path: Path, status: str) -> Path:
         _table(results, [64, 28, 28, 32, 22]),
         Spacer(1, 3 * mm),
         _p("Metric: detection lead time in minutes. Baseline: the declaration time scripted in each "
-           "scenario. After: the time of Sentinel's major proposal. Sample: 6 replayed scenarios, "
-           "of which 2 are distinct outages and 1 is a copy of the VPN outage with hostile text. "
+           f"scenario. After: the time of Sentinel's major proposal. Sample: {len(rows)} replayed "
+           f"scenarios, of which {len(rows) - len(non_outage) - 1} are distinct outages (network, "
+           "SaaS, application, server) and 1 is a copy of the VPN outage with hostile text. "
            "Method: python scripts/tasks.py demo --auto, rules assessor, 5-minute steps."),
         _p(f"Non-outage scenarios: {len(non_outage)}. Raised to major: {major}. Raised an assisted "
            f"proposal a human would have to review: {assisted}. Writes before approval across all "
@@ -228,7 +235,8 @@ def architecture(path: Path, live: bool) -> Path:
     arrow(74, 148, 92, 158)
 
     box(92, 82, 100, 50, "local", "Agent team on LangGraph (checkpointed)",
-        "Network | Change | Vendor investigators (parallel)", "Skeptic > Commander > Comms",
+        "Commander dispatches by service type:",
+        "Network | Change | App | Server | Vendor (parallel)", "Skeptic > Commander > Comms",
         "HUMAN GATE 1: approve > Executor acts", "monitor recovery > HUMAN GATE 2",
         "Executor closes > Scribe drafts postmortem", "HUMAN GATE 3: resolve",
         "war room: dashboard + Slack thread")

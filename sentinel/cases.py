@@ -51,6 +51,7 @@ class CaseService:
         self._saver_context = None
         self.graph = None
         self.slack = None
+        self._board: tuple | None = None
         with closing(sqlite3.connect(settings.db_path)) as db, db:
             db.execute("CREATE TABLE IF NOT EXISTS cases (case_id TEXT PRIMARY KEY, opened TEXT)")
 
@@ -384,10 +385,39 @@ class CaseService:
                 "location": state["surge"]["location"],
                 "status": state.get("status"),
                 "tier": state.get("proposed_tier") or state.get("tier", "observe"),
+                "incident_type": state.get("incident_type", ""),
+                "pending_gate": state.get("pending_gate"),
+                "skeptic": (state.get("skeptic") or {}).get("verdict"),
+                "linked": len((state.get("proposal") or {}).get("duplicate_ticket_numbers", []))
+                if state.get("parent") else 0,
                 "confidence": assessment.get("final_confidence"),
                 "escalation_level": state.get("escalation_level", 0),
             })
         return summaries
+
+    def board(self) -> list[dict]:
+        """Every service: tickets plus calls in the last 5 minutes against its usual level."""
+        now = self.clock.now()
+        if self._board and self._board[0] == now:
+            return self._board[1]
+        size = self.policy.detector.bucket_minutes
+        last = bucket_index(now, size) - 1
+        intents = {i: key for key, s in self.services.items() for i in s.ivr_intents}
+        series = {key: Series(size) for key in self.services}
+        tickets, calls = self._events()
+        for ticket in tickets:
+            if ticket.service in series:
+                series[ticket.service].add(ticket.opened_at)
+        for call in calls:
+            if call.intent in intents:
+                series[intents[call.intent]].add(call.started_at)
+        rows = [{
+            "service": key, "name": service.name, "category": service.category,
+            "observed": series[key].counts.get(last, 0),
+            "expected": round(series[key].stats(last, self.policy.detector.baseline_weeks).mean, 1),
+        } for key, service in self.services.items()]
+        self._board = (now, rows)
+        return rows
 
     def series(self, surge: dict) -> list[dict]:
         """Observed and expected ticket plus call counts for the surge chart."""

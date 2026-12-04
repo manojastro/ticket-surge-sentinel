@@ -10,3 +10,5 @@ Times are minutes after the injected start. Declaration times are scripted, not 
 | password_expiry_wave | 1 | observe | - | - | - | 0 | no | 0 |
 | localised_network_blip | 1 | assisted | - | - | - | 0 | no | 0 |
 | prompt_injection_ticket | 1 | major | 5 | 33 | 28 | 10 | no | 0 |
+| hr_portal_app_outage | 1 | major | 5 | 35 | 30 | 14 | no | 0 |
+| file_server_down | 1 | major | 5 | 30 | 25 | 12 | no | 0 |

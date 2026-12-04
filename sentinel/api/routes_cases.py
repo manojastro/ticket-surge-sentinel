@@ -4,7 +4,8 @@ import json
 
 from fastapi import APIRouter, HTTPException, Request
 
-from sentinel.agents import AGENTS
+from sentinel.agents import AGENTS, CATEGORY_LABEL
+from sentinel.cases import CLOSED
 from sentinel.policy import load_policy
 from sentinel.scenarios import SCENARIO_NAMES
 from sentinel.settings import ROOT
@@ -34,13 +35,36 @@ async def cases(request: Request):
                 "dev": runtime.settings.mode == "mock",
                 "slack": bool(runtime.settings.slack_bot_token or runtime.settings.slack_webhook_url),
                 "agents": {key: [name, job, permissions.get(key, [])]
-                           for key, (name, job) in AGENTS.items()}}
+                           for key, (name, job) in AGENTS.items()},
+                "categories": CATEGORY_LABEL, "board": [], "kpis": None}
         if not service:
             return body
         banner = runtime.settings.data_dir / "banner.json"
         now = service.clock.now()
+        cases = await service.list()
+        live = [c for c in cases if c["status"] not in CLOSED]
+        board = []
+        for row in service.board():
+            mine = [c for c in cases if c["service"] == row["service"]]
+            if any(c in live for c in mine):
+                status = "incident"
+            elif mine or row["observed"] > 2 * row["expected"] + 5:
+                status = "watch"
+            else:
+                status = "ok"
+            board.append({**row, "status": status})
         body.update(
-            cases=await service.list(),
+            cases=cases,
+            board=board,
+            kpis={
+                "open_cases": len(live),
+                "awaiting_human": sum(1 for c in cases if c["pending_gate"]),
+                "duplicates_linked": sum(c["linked"] for c in cases),
+                "false_alarms_stopped": sum(1 for c in cases
+                                            if c["skeptic"] == "benign" and c["status"] == "observed"),
+                "services_watched": len(board),
+                "agents": len(AGENTS),
+            },
             now=now.isoformat(),
             scenario={"name": scenario.name, "title": scenario.title,
                       "service": scenario.service, "location": scenario.location},

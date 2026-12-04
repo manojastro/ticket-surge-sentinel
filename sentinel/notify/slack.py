@@ -13,6 +13,7 @@ from sentinel.agents import label
 API = "https://slack.com/api/chat.postMessage"
 EMOJI = {"detector": ":chart_with_upwards_trend:", "network": ":satellite_antenna:",
          "change": ":wrench:", "vendor": ":cloud:", "skeptic": ":thinking_face:",
+         "application": ":computer:", "server": ":file_cabinet:",
          "commander": ":male-firefighter:", "comms": ":loudspeaker:", "executor": ":gear:",
          "scribe": ":memo:"}
 MAX_FAILURES = 3

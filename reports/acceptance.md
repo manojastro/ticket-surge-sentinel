@@ -9,6 +9,13 @@ replays gave the same figures, and a proposal was approved in the browser. One e
 not finish within 10 minutes and was stopped; the logged rerun passed in 4 minutes and the cause of
 the slow run was not identified.
 
+4 Dec, multi-agent version (branch feat/multi-agent): 190 tests passed, ruff clean. Eight replays:
+the four outages (VPN, mail, HR Portal application, file server) were proposed 28, 20, 30 and 25
+minutes before their scripted declarations; no non-outage reached major; the Skeptic kept the
+password wave at observe; no write before approval. War room, KPI strip, service board and stepper
+checked in the browser at 1920x1080 with the rules assessor. Not yet run against live Slack or
+Amazon Bedrock.
+
 | # | Criterion | Result | Evidence and gaps |
 |---|---|---|---|
 | 1 | Setup and demo from a fresh clone, no network or API key | Pass, with limits | Run through `scripts/tasks.py`; `make` is not installed here, so the Makefile is untested. Setup needs the package index. The demo uses no network by design, but the network was not physically disabled |

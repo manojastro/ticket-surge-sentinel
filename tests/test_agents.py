@@ -97,9 +97,10 @@ async def test_vpn_outage_team_reports_and_skeptic_concedes(make_env):
     env = await make_env("vpn_outage")
     case = await env.service.get((await pending(env))["case_id"])
     agents = [agent for agent, _ in war_room(case)]
-    for name in ("detector", "network", "change", "vendor", "skeptic", "commander", "comms"):
+    for name in ("detector", "network", "change", "skeptic", "commander", "comms"):
         assert name in agents, name
-    assert agents.index("commander") > agents.index("skeptic") > agents.index("network")
+    last = len(agents) - 1 - agents[::-1].index("commander")
+    assert agents.index("commander") < agents.index("network") < agents.index("skeptic") < last
     assert case["tier"] == "major" and case["skeptic"]["verdict"] == "concede"
     posts = [m for m in outbox(env) if m["type"] == "war_room"]
     assert len(posts) == len(case["war_room"])

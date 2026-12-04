@@ -1,6 +1,8 @@
+# category: network | application | server | saas | identity | collaboration | end_user
 services:
   - key: vpn
     name: Remote Access VPN
+    category: network
     resolver_group: network-security
     email: netsec@example.com
     teams_channel: "#netsec-incidents"
@@ -10,6 +12,7 @@ services:
     banner_template: "We are aware of VPN connection problems in {location}. No need to log a new ticket."
   - key: m365_mail
     name: Microsoft 365 Mail
+    category: saas
     resolver_group: messaging
     email: messaging@example.com
     teams_channel: "#messaging-incidents"
@@ -19,6 +22,7 @@ services:
     banner_template: "We are aware of email problems in {location}. No need to log a new ticket."
   - key: password_reset
     name: Password and Sign-in
+    category: identity
     resolver_group: identity
     email: identity@example.com
     teams_channel: "#identity-incidents"
@@ -28,6 +32,7 @@ services:
     banner_template: "We are aware of sign-in problems in {location}."
   - key: network
     name: Office Network
+    category: network
     resolver_group: network-ops
     email: netops@example.com
     teams_channel: "#netops-incidents"
@@ -37,6 +42,7 @@ services:
     banner_template: "We are aware of network problems in {location}."
   - key: teams_voice
     name: Teams Calling
+    category: collaboration
     resolver_group: collaboration
     email: collab@example.com
     teams_channel: "#collab-incidents"
@@ -46,6 +52,7 @@ services:
     banner_template: "We are aware of calling problems in {location}."
   - key: sap
     name: SAP
+    category: application
     resolver_group: sap-basis
     email: sapbasis@example.com
     teams_channel: "#sap-incidents"
@@ -53,8 +60,39 @@ services:
     ivr_intents: [sap_issue]
     ivr_queues: [business-apps]
     banner_template: "We are aware of SAP problems in {location}."
+  - key: hr_portal
+    name: HR Portal
+    category: application
+    resolver_group: app-support
+    email: appsupport@example.com
+    teams_channel: "#app-incidents"
+    probe_targets: [hr-portal-web]
+    ivr_intents: [hr_portal_issue]
+    ivr_queues: [business-apps]
+    banner_template: "We are aware that the HR Portal is not working in {location}. No need to log a new ticket."
+  - key: file_server
+    name: Shared Drives (File Server)
+    category: server
+    resolver_group: wintel-server
+    email: wintel@example.com
+    teams_channel: "#server-incidents"
+    probe_targets: [file-share]
+    ivr_intents: [file_share_issue]
+    ivr_queues: [end-user]
+    banner_template: "We are aware that shared drives are unavailable in {location}. No need to log a new ticket."
+  - key: citrix
+    name: Citrix Virtual Desktop
+    category: server
+    resolver_group: vdi-platform
+    email: vdi@example.com
+    teams_channel: "#vdi-incidents"
+    probe_targets: [citrix-gateway]
+    ivr_intents: [citrix_issue]
+    ivr_queues: [remote-access]
+    banner_template: "We are aware of virtual desktop problems in {location}."
   - key: wifi
     name: Office Wi-Fi
+    category: network
     resolver_group: network-ops
     email: netops@example.com
     teams_channel: "#netops-incidents"
@@ -64,6 +102,7 @@ services:
     banner_template: "We are aware of Wi-Fi problems in {location}."
   - key: printing
     name: Printing
+    category: end_user
     resolver_group: end-user-computing
     email: euc@example.com
     teams_channel: "#euc-incidents"

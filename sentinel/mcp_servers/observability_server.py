@@ -12,6 +12,16 @@ def build_server(data_dir: Path) -> MCPServer:
     server = MCPServer("observability", log_level="WARNING")
 
     @server.tool()
+    def get_app_health(service: str) -> dict[str, Any]:
+        """Application performance problems active now (error rate, latency)."""
+        return {"items": store.active("app_health.json", service)}
+
+    @server.tool()
+    def get_server_health(service: str) -> dict[str, Any]:
+        """Server and host problems active now for the hosts behind a service."""
+        return {"items": store.active("server_health.json", service)}
+
+    @server.tool()
     def get_planned_events(service: str | None = None) -> dict[str, Any]:
         """Planned work and known events (maintenance, password expiry batches) active now."""
         now = store.now()

@@ -1,0 +1,15 @@
+name: file_server_down
+title: Shared drive file server down in Hyderabad
+t0: "2026-12-02T09:40:00+05:30"
+service: file_server
+location: hyderabad
+tickets_per_bucket: 12
+calls_per_bucket: 10
+server_issues:
+  - { at_min: 0, host: FS-HYD-02, summary: "Host not responding; D: volume reached 100% before the crash" }
+probes:
+  - { target: file-share, fail_from_min: 5 }
+actual_mi_at_min: 30
+expected_tiers: [major]
+recover_at_min: 50
+duration_min: 80

@@ -11,6 +11,8 @@ WEIGHT_NAMES = {
     "probes": "failed_probe",
     "changes": "recent_change",
     "m365_health": "vendor_health",
+    "app_health": "app_errors",
+    "server_health": "server_health",
 }
 
 
@@ -57,7 +59,19 @@ def build_evidence(raw: dict[str, Any], surge: SurgeSignal, now: datetime) -> li
         ids = ", ".join(str(c.get("id")) for c in recent)
         add("changes", bool(recent), f"changes in last 24 h: {ids}" if recent else "no recent change")
 
-    if (health := _items(raw, "m365_health")) is None:
+    for key, word in (("app_health", "application"), ("server_health", "server")):
+        if key not in raw:
+            continue  # this investigator was not dispatched for the service
+        if (issues := _items(raw, key)) is None:
+            unavailable(key)
+            continue
+        matching = [i for i in issues if i.get("service") == surge.service]
+        ids = ", ".join(str(i.get("id")) for i in matching)
+        add(key, bool(matching), f"{word} issues: {ids}" if matching else f"no {word} issue")
+
+    if "m365_health" not in raw:
+        pass  # the Vendor investigator was not dispatched for this service
+    elif (health := _items(raw, "m365_health")) is None:
         unavailable("m365_health")
     else:
         matching = [h for h in health if h.get("service") == surge.service]

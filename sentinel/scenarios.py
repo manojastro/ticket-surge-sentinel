@@ -16,7 +16,7 @@ from sentinel.settings import ROOT
 SCENARIO_DIR = ROOT / "data" / "scenarios"
 SCENARIO_NAMES = (
     "vpn_outage", "m365_mail_outage", "monday_morning_normal", "password_expiry_wave",
-    "localised_network_blip", "prompt_injection_ticket",
+    "localised_network_blip", "prompt_injection_ticket", "hr_portal_app_outage", "file_server_down",
 )
 RUNTIME_FILES = ("writes.json", "banner.json", "clock.json", "slack_threads.json")
 
@@ -31,6 +31,21 @@ class ProbeFailure(BaseModel):
     model_config = ConfigDict(extra="forbid")
     target: str
     fail_from_min: int
+
+
+class AppIssue(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    at_min: int
+    summary: str
+    error_rate_pct: float
+    p95_ms: int
+
+
+class ServerIssue(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    at_min: int
+    host: str
+    summary: str
 
 
 class Window(BaseModel):
@@ -55,6 +70,8 @@ class Scenario(BaseModel):
     changes: list[Signal] = []
     vendor_health: list[Signal] = []
     planned_events: list[Window] = []
+    app_issues: list[AppIssue] = []
+    server_issues: list[ServerIssue] = []
     actual_mi_at_min: int | None = None
     expected_tiers: list[str] = []
     recover_at_min: int | None = None
@@ -142,6 +159,17 @@ def materialise(scenario: Scenario, base_dir: Path, runtime_dir: Path) -> None:
         p.target: [{"from": at(p.fail_from_min).isoformat(), "to": recovered}] for p in scenario.probes
     }
     (runtime_dir / "probes.json").write_text(json.dumps(failures), encoding="utf-8")
+    (runtime_dir / "app_health.json").write_text(json.dumps([
+        {"id": f"APM-9{i:03d}", "service": scenario.service, "started_at": at(a.at_min).isoformat(),
+         "ended_at": recovered, "error_rate_pct": a.error_rate_pct, "p95_ms": a.p95_ms,
+         "summary": a.summary}
+        for i, a in enumerate(scenario.app_issues)
+    ], indent=1), encoding="utf-8")
+    (runtime_dir / "server_health.json").write_text(json.dumps([
+        {"id": f"SRV-9{i:03d}", "service": scenario.service, "host": s.host,
+         "started_at": at(s.at_min).isoformat(), "ended_at": recovered, "summary": s.summary}
+        for i, s in enumerate(scenario.server_issues)
+    ], indent=1), encoding="utf-8")
     (runtime_dir / "planned_events.json").write_text(json.dumps([
         {"id": f"PLN-9{i:03d}", "service": scenario.service, "location": None,
          "starts_at": at(w.from_min).isoformat(), "ends_at": at(w.until_min).isoformat(),

@@ -15,7 +15,8 @@ HISTORY_END = datetime(2026, 12, 4, tzinfo=IST)
 LOCATIONS = {"chennai": 1.0, "bengaluru": 0.6, "pune": 0.4, "hyderabad": 0.4}
 # expected tickets per 5-minute bucket for the largest site in business hours
 RATES = {"vpn": 0.2, "m365_mail": 0.15, "password_reset": 1.5, "network": 0.12,
-         "teams_voice": 0.1, "sap": 0.12, "wifi": 0.1, "printing": 0.08}
+         "teams_voice": 0.1, "sap": 0.12, "wifi": 0.1, "printing": 0.08,
+         "hr_portal": 0.1, "file_server": 0.1, "citrix": 0.12}
 CALL_FACTOR = 0.7
 MONDAY_MORNING = {"password_reset": 4.0, "vpn": 2.0}
 
@@ -31,6 +32,11 @@ DESCRIPTIONS = {
     "sap": ["SAP logon error", "SAP transaction very slow", "SAP session keeps closing"],
     "wifi": ["Wi-Fi not connecting", "Wi-Fi keeps dropping in meeting room", "Cannot join office Wi-Fi"],
     "printing": ["Printer out of toner", "Print job stuck in queue", "Printer not found"],
+    "hr_portal": ["HR Portal login error", "HR Portal shows error 500", "Cannot apply leave in HR Portal",
+                  "HR Portal page not loading"],
+    "file_server": ["Shared drive not accessible", "Cannot open files on S drive",
+                    "Mapped drive disconnected", "Access denied on shared folder"],
+    "citrix": ["Citrix desktop not launching", "Citrix session freezing", "Cannot log in to Citrix"],
 }
 SUFFIXES = ["", " since morning", " today", " please help", " again", " on my laptop", " urgent"]
 
@@ -113,7 +119,7 @@ def generate(out_dir: Path, seed: int = 42) -> None:
     }])
     _write_json(out_dir / "changes.json", [
         {"id": f"CHG-{index:04d}", "service": key, "location": None,
-         "at": (HISTORY_START + timedelta(days=3 + index * 4, hours=22)).isoformat(),
+         "at": (HISTORY_START + timedelta(days=3 + index * 3, hours=22)).isoformat(),  # all before 25 Nov
          "summary": "Routine maintenance"}
         for index, key in enumerate(RATES, start=1)
     ])

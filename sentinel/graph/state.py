@@ -33,3 +33,4 @@ class SentinelState(TypedDict, total=False):
     war_room: list[dict]  # agent messages: at, agent, text (masked)
     skeptic: dict | None
     comms: dict | None
+    incident_type: str

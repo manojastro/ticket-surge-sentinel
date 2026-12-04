@@ -1,0 +1,19 @@
+name: hr_portal_app_outage
+title: HR Portal application outage after a release
+t0: "2026-12-02T10:30:00+05:30"
+service: hr_portal
+location: bengaluru
+tickets_per_bucket: 14
+calls_per_bucket: 10
+changes:
+  - { at_min: -20, summary: "HR Portal release R-2026.12.2 deployed" }
+app_issues:
+  - { at_min: 0, error_rate_pct: 38, p95_ms: 9200, summary: "HTTP 500 errors on login after release" }
+probes:
+  - { target: hr-portal-web, fail_from_min: 5 }
+alerts:
+  - { at_min: 20, summary: "APM error rate above 5% for 15 minutes" }
+actual_mi_at_min: 35
+expected_tiers: [major]
+recover_at_min: 60
+duration_min: 90
