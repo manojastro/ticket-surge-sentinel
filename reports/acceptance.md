@@ -13,8 +13,9 @@ the slow run was not identified.
 the four outages (VPN, mail, HR Portal application, file server) were proposed 28, 20, 30 and 25
 minutes before their scripted declarations; no non-outage reached major; the Skeptic kept the
 password wave at observe; no write before approval. War room, KPI strip, service board and stepper
-checked in the browser at 1920x1080 with the rules assessor. Not yet run against live Slack or
-Amazon Bedrock.
+checked in the browser at 1920x1080 with the rules assessor. Later that day the VPN scenario was
+posted to a live Slack channel: one thread with the agent messages and an approval request with
+Approve and Reject buttons (the buttons were not clicked). Not yet run against Amazon Bedrock.
 
 | # | Criterion | Result | Evidence and gaps |
 |---|---|---|---|
